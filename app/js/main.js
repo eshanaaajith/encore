@@ -6,7 +6,8 @@ import { lyricsFor, setLyricsOffset, lineAt } from './lyrics.js';
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true }, queueName: '' };
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true }, queueName: '',
+  stats: { v: 1, days: {}, songs: {}, parts: {}, artists: {}, sources: {} } };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
 const partById = id => S.parts.find(p => p.id === id);
@@ -51,7 +52,7 @@ const fmt1 = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + (
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 let saveT;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings }), 150); sync.changed(); };
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings, stats: S.stats }), 150); sync.changed(); };
 
 // ---------------------------------------------------------------- icons
 const I = {
@@ -216,7 +217,7 @@ let route = { name: 'home' };
 function parseRoute() {
   const [name = 'home', rawId] = location.hash.replace(/^#\/?/, '').split('/');
   const id = rawId && decodeURIComponent(rawId);
-  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked', 'shared'].includes(name) ? name : 'home', id };
+  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked', 'shared', 'wrapped'].includes(name) ? name : 'home', id };
 }
 addEventListener('hashchange', () => {
   const was = route.name;
@@ -232,7 +233,7 @@ function render(animate) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
   document.body.dataset.route = route.name; // phones show the full player only on Now Playing
   const v = $('view');
-  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared };
+  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared, wrapped: renderWrapped };
   if (route.name !== 'now') nowState.flow = null;
   updateDock();
   views[route.name](v);
@@ -259,6 +260,7 @@ function renderHome(v) {
       <p>Pick a song, drag over the part you love, and save it to a mix. Encore plays just those parts, crossfaded like a DJ set.</p>
       <div class="acts"><a class="pill solid" href="#/studio">Open Parts Studio</a></div></div><div></div></section>`}
     <div id="recentWrap">${recentShelf()}</div>
+    ${Object.keys(S.stats.days).length ? `<a class="wrap-banner glass" href="#/wrapped"><div><div class="eyebrow">Encore Wrapped</div><b>${fmtMins(Object.values(S.stats.days).reduce((x, y) => x + y, 0))} of music so far</b><span>Your top songs, artists and most-replayed parts</span></div><span class="pill solid">Open</span></a>` : ''}
     <div id="discover"></div>
     <div class="shelf-h"><h3>Your part mixes</h3></div>
     <div class="shelf">${mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${plural(m.parts.length, 'PART').toUpperCase()}</span><button class="playbtn" data-play-mix="${m.id}">${I.play}</button></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}
@@ -1420,7 +1422,7 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
     S.songs = await db.allSongs() || [];
     S.songs.forEach(x => x.provider ??= 'local');
     const saved = await db.get('state');
-    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); S.history = saved.history || []; Object.assign(S.settings, saved.settings || {}); }
+    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); S.history = saved.history || []; Object.assign(S.settings, saved.settings || {}); S.stats = saved.stats || S.stats; }
   } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
   if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
   engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; engine.normalize = S.settings.normalize !== false; applyRepeat();
@@ -1460,7 +1462,7 @@ window.encore = { S, engine, addFiles, playMix };
 // and mixes still sync and play on any device that also has the file.
 function libraryDoc() {
   const songs = S.songs.filter(x => x.provider !== 'local').map(({ peaks, ...x }) => x);
-  return { v: 1, songs, parts: S.parts, mixes: S.mixes, liked: S.liked, settings: { ...S.settings, volume: undefined } };
+  return { v: 1, songs, parts: S.parts, mixes: S.mixes, liked: S.liked, settings: { ...S.settings, volume: undefined }, stats: S.stats };
 }
 const byId = (a, b) => { const seen = new Set(a.map(x => x.id)); return [...a, ...b.filter(x => !seen.has(x.id))]; };
 async function applyDoc(d, merge) {
@@ -1470,12 +1472,14 @@ async function applyDoc(d, merge) {
     S.mixes = byId(S.mixes, d.mixes || []).filter((m, i, all) => !(m.name === 'My Fav Parts' && !m.parts.length && all.some(o => o !== m && o.name === m.name)));
     S.liked.songs = [...new Set([...S.liked.songs, ...(d.liked?.songs || [])])];
     S.liked.parts = [...new Set([...S.liked.parts, ...(d.liked?.parts || [])])];
+    if (d.stats) S.stats = mergeStats(S.stats, d.stats);
   } else {
     S.parts = d.parts || []; S.mixes = d.mixes?.length ? d.mixes : S.mixes;
     Object.assign(S.liked, d.liked || {});
+    if (d.stats) S.stats = d.stats;
     const { volume, ...rest } = d.settings || {}; Object.assign(S.settings, rest);
   }
-  db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings });
+  db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings, stats: S.stats });
 }
 const sync = {
   t: null, busy: false,
@@ -1663,3 +1667,88 @@ async function topUp() {
   finally { auto.busy = false; }
 }
 engine.addEventListener('change', () => { topUp(); });
+
+// ---------------------------------------------------------------- listening log (for Encore Wrapped)
+// Seconds listened, per day, song, part, artist and source, plus play counts. Small: one number per key.
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function mergeStats(a, b) {
+  const out = { v: 1, days: {}, songs: {}, parts: {}, artists: {}, sources: {} };
+  for (const k of ['days', 'artists', 'sources']) for (const src of [a?.[k] || {}, b?.[k] || {}]) for (const [x, n] of Object.entries(src)) out[k][x] = Math.max(out[k][x] || 0, n);
+  for (const k of ['songs', 'parts']) for (const src of [a?.[k] || {}, b?.[k] || {}]) for (const [x, e] of Object.entries(src)) {
+    const o = out[k][x] ||= { ...e, s: 0, n: 0 };
+    o.s = Math.max(o.s, e.s || 0); o.n = Math.max(o.n, e.n || 0);
+  }
+  return out;
+}
+let statKey = null, statT = 0;
+setInterval(() => {
+  const it = engine.playing && !engine.loading && engine.cur?.it;
+  if (!it || document.hidden && engine.cur?.kind === 'youtube') return;
+  const song = songById(it.songId); if (!song) return;
+  const st = S.stats, d = dayKey();
+  st.days[d] = (st.days[d] || 0) + 1;
+  const e = st.songs[song.id] ||= { t: song.title, a: song.artist, p: song.provider, s: 0, n: 0 };
+  e.s++;
+  if (it.partId) { const p = st.parts[it.partId] ||= { t: it.label || '', song: song.id, s: 0, n: 0 }; p.s++; }
+  for (const a of splitArtists(song.artist)) st.artists[a] = (st.artists[a] || 0) + 1;
+  st.sources[song.provider || 'local'] = (st.sources[song.provider || 'local'] || 0) + 1;
+  if (statKey !== it.key) { statKey = it.key; e.n++; if (it.partId) st.parts[it.partId].n++; }
+  if (++statT % 20 === 0) save(); // keep the log without writing every second
+}, 1000);
+
+// ---------------------------------------------------------------- Encore Wrapped
+const fmtMins = sec => { const m = Math.round(sec / 60); return sec < 60 ? (sec ? sec + ' sec' : '0 minutes') : m < 60 ? plural(m, 'minute') : (m / 60).toFixed(m < 600 ? 1 : 0).replace(/\.0$/, '') + ' hours'; };
+const SRC_NAME = { audius: 'Audius', youtube: 'YouTube', local: 'Your files' };
+function rankRows(list, label, sub, value, art) {
+  const max = Math.max(...list.map(value), 1);
+  return `<div class="rank glass">${list.map((x, i) => `<div class="rk" title="${esc(label(x))}: ${fmtMins(value(x))}">
+    <span class="idx">${i + 1}</span>${art ? `<div class="art" style='${art(x)}'></div>` : ''}<div class="tt"><b>${esc(label(x))}</b>${sub ? `<small>${esc(sub(x))}</small>` : ''}</div>
+    <div class="bar"><i style="width:${(value(x) / max * 100).toFixed(1)}%"></i></div><span class="v">${fmtMins(value(x))}</span></div>`).join('')}</div>`;
+}
+function renderWrapped(v) {
+  const st = S.stats, total = Object.values(st.days).reduce((a, b) => a + b, 0);
+  const year = new Date().getFullYear(), yearSec = Object.entries(st.days).filter(([d]) => d.startsWith(year + '-')).reduce((a, [, n]) => a + n, 0);
+  if (!total) { v.innerHTML = `<div class="page"><div class="empty glass"><h2>Nothing to wrap yet</h2><p>Play some songs and parts. Encore keeps track of what you listen to (on this device and your account only) and builds your stats here.</p><a class="pill solid" href="#/home">Go to Home</a></div></div>`; return; }
+  const songs = Object.entries(st.songs).map(([id, e]) => ({ id, ...e })).sort((a, b) => b.s - a.s).slice(0, 5);
+  const artists = Object.entries(st.artists).map(([name, s]) => ({ name, s })).sort((a, b) => b.s - a.s).slice(0, 5);
+  const parts = Object.entries(st.parts).map(([id, e]) => ({ id, ...e, p: partById(id) })).filter(x => x.p).sort((a, b) => b.n - a.n || b.s - a.s).slice(0, 5);
+  const clipCount = new Map(); for (const p of S.parts) clipCount.set(p.songId, (clipCount.get(p.songId) || 0) + 1);
+  const clipped = [...clipCount].map(([id, n]) => ({ song: songById(id), n })).filter(x => x.song).sort((a, b) => b.n - a.n).slice(0, 5);
+  const sources = Object.entries(st.sources).map(([k, s]) => ({ k, s })).sort((a, b) => b.s - a.s);
+  const days = [...Array(30)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 29 + i); const k = dayKey(d); return { k, d, s: st.days[k] || 0 }; });
+  const peak = Math.max(...days.map(d => d.s), 60);
+  const activeDays = Object.values(st.days).filter(n => n >= 60).length;
+  let streak = 0; for (let i = days.length - 1; i >= 0 && days[i].s >= 60; i--) streak++;
+  const top = songs[0], topArtist = artists[0];
+  const songArt = x => artStyle(songById(x.id) || { title: x.t });
+  v.innerHTML = `<div class="page wrapped">
+    <div class="wrap-hero glass"><div class="eyebrow">Encore Wrapped</div><h1>Your music, so far</h1>
+      <p>${top ? `Your most-played song is <b>${esc(top.t)}</b>` : ''}${topArtist ? ` and your top artist is <b>${esc(topArtist.name)}</b>` : ''}.</p></div>
+    <div class="tiles">
+      <div class="tile glass"><small>Listened in total</small><b>${fmtMins(total)}</b></div>
+      <div class="tile glass"><small>In ${year}</small><b>${fmtMins(yearSec)}</b></div>
+      <div class="tile glass"><small>Parts you made</small><b>${S.parts.filter(p => !p.whole).length}</b></div>
+      <div class="tile glass"><small>Days you listened</small><b>${activeDays}</b>${streak > 1 ? `<span>${streak}-day streak</span>` : ''}</div>
+    </div>
+    <div class="shelf-h"><h3>Last 30 days</h3><span class="muted-note">Minutes listened per day</span></div>
+    <div class="daychart glass" role="img" aria-label="Minutes listened per day over the last 30 days">
+      <div class="plot">${days.map(d => `<div class="col" tabindex="0" data-tip="${d.d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: ${fmtMins(d.s)}"><i style="height:${d.s ? Math.max(3, d.s / peak * 100) : 0}%"></i></div>`).join('')}</div>
+      <div class="axis"><span>${days[0].d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span><span>Today</span></div>
+      <div class="tip" id="dayTip" hidden></div>
+      <details class="tableview"><summary>Show as table</summary><table>${days.filter(d => d.s).map(d => `<tr><td>${d.d.toLocaleDateString()}</td><td>${fmtMins(d.s)}</td></tr>`).join('') || '<tr><td>No listening in the last 30 days</td></tr>'}</table></details>
+    </div>
+    <div class="wrap-grid">
+      <section><div class="shelf-h"><h3>Top songs</h3></div>${rankRows(songs, x => x.t, x => x.a, x => x.s, songArt)}</section>
+      <section><div class="shelf-h"><h3>Top artists</h3></div>${rankRows(artists, x => x.name, null, x => x.s)}</section>
+      ${parts.length ? `<section><div class="shelf-h"><h3>Most-replayed parts</h3></div>${rankRows(parts, x => x.p.name, x => `${plural(x.n, 'play')} · ${songById(x.p.songId)?.title || ''}`, x => x.s, x => artStyle(songById(x.p.songId)))}</section>` : ''}
+      ${clipped.length ? `<section><div class="shelf-h"><h3>Songs you clipped most</h3></div><div class="rank glass">${clipped.map((x, i) => `<div class="rk"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(x.song)}'></div><div class="tt"><b>${esc(x.song.title)}</b><small>${esc(x.song.artist)}</small></div><span></span><span class="v">${plural(x.n, 'part')}</span></div>`).join('')}</div></section>` : ''}
+      <section><div class="shelf-h"><h3>Where your music comes from</h3></div>${rankRows(sources, x => SRC_NAME[x.k] || x.k, null, x => x.s)}</section>
+    </div>
+  </div>`;
+  const tip = $('dayTip'), plot = v.querySelector('.plot');
+  const show = c => { tip.textContent = c.dataset.tip; tip.hidden = false; const r = c.getBoundingClientRect(), pr = plot.parentElement.getBoundingClientRect(); tip.style.left = Math.min(pr.width - 150, Math.max(0, r.left - pr.left + r.width / 2 - 75)) + 'px'; c.classList.add('on'); };
+  const hide = c => { tip.hidden = true; c?.classList.remove('on'); };
+  plot.onpointerover = e => { const c = e.target.closest('.col'); if (c) show(c); };
+  plot.onpointerout = e => hide(e.target.closest('.col'));
+  plot.onfocusin = e => show(e.target); plot.onfocusout = e => hide(e.target);
+}
