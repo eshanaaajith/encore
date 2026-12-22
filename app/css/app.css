@@ -571,3 +571,16 @@ body.yt-big.lyr-on .ytdock.big { left: 6%; transform: none; width: min(900px, 50
 .sortby select option { background: #1b1b1f; }
 a.alb { color: var(--dim); } a.alb:hover { color: #fff; text-decoration: underline; }
 .sfilter { margin: -6px 0 22px; }
+
+/* ---------- mute, sleep timer, shortcuts ---------- */
+.vol .mute { width: 30px; height: 30px; display: grid; place-items: center; color: var(--dim); }
+.vol .mute:hover { color: #fff; }
+.sleep { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--dim); font-size: 12.5px; font-weight: 600; }
+.sleep select { background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.12); border-radius: 9px; padding: 4px 8px; font: inherit; }
+.sleep select option { background: #1b1b1f; }
+#sleepLeft { color: #fff; font-variant-numeric: tabular-nums; }
+.keys-btn { margin-top: 10px; font-size: 12px; } .keys-btn kbd, .keys kbd { font: 600 11px/1 inherit; padding: 3px 6px; border-radius: 6px; background: rgba(255,255,255,.12); color: #fff; white-space: nowrap; }
+.dialog.keys { width: min(460px, 92vw); }
+.keys .kgrid { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: center; font-size: 13px; color: var(--dim); }
+.keys .kgrid kbd { justify-self: start; }
+.keys h4 { margin: 18px 0 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }

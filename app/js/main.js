@@ -1428,7 +1428,7 @@ $('qlist').addEventListener('drop', e => {
   if (qDrag != null && r) engine.move(qDrag, +r.dataset.i);
 });
 $('qlist').addEventListener('dragend', () => { qDrag = null; $('qlist').querySelectorAll('.drop,.dragging').forEach(x => x.classList.remove('drop', 'dragging')); });
-$('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
+$('vol').oninput = e => { setVolume(+e.target.value); };
 $('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };
 $('xfade').onchange = () => engine.replan();
 $('autoplay').onchange = e => { S.settings.autoplay = e.target.checked; save(); if (e.target.checked) topUp(); };
@@ -1470,8 +1470,22 @@ addEventListener('keydown', e => {
     if (st.keys(e)) return e.preventDefault();
   }
   if (e.code === 'Space') { e.preventDefault(); $('pPlay').click(); }
+  else if (e.key === '?' || (e.shiftKey && e.code === 'Slash')) { e.preventDefault(); showShortcuts(); }
+  else if (e.shiftKey && e.key === 'ArrowRight') seekBy(10);
+  else if (e.shiftKey && e.key === 'ArrowLeft') seekBy(-10);
+  else if (e.shiftKey && e.key === 'ArrowUp') { e.preventDefault(); setVolume(S.settings.volume + 0.05); }
+  else if (e.shiftKey && e.key === 'ArrowDown') { e.preventDefault(); setVolume(S.settings.volume - 0.05); }
   else if (route.name === 'now' && e.key === 'ArrowRight') engine.next();
   else if (route.name === 'now' && e.key === 'ArrowLeft') engine.prev();
+  else if (e.ctrlKey || e.metaKey || e.altKey) return;
+  else if (e.key === 'm' || e.key === 'M') toggleMute();
+  else if (e.key === 'n' || e.key === 'N') engine.next();
+  else if (e.key === 'p' || e.key === 'P') engine.prev();
+  else if (e.key === 's' || e.key === 'S') $('pShuffle').click();
+  else if (e.key === 'r' || e.key === 'R') $('pRepeat').click();
+  else if (e.key === 'l' || e.key === 'L') $('pLike').click();
+  else if (e.key === 'q' || e.key === 'Q') $('pQueue').click();
+
   else if (e.key === '/') { e.preventDefault(); $('q').focus(); }
 });
 addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); layoutFlow(); });
@@ -1487,6 +1501,7 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
   if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
   engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; engine.normalize = S.settings.normalize !== false; applyRepeat();
   $('normalize').checked = engine.normalize; $('autoplay').checked = S.settings.autoplay !== false;
+  $('pMute').innerHTML = S.settings.volume ? VOL_ON : VOL_OFF;
   $('vol').value = S.settings.volume; $('xfade').value = S.settings.xfade; $('xfadeV').textContent = (+S.settings.xfade).toFixed(1) + 's';
   // streamed songs that were played but never saved still need their details
   for (const h of S.history) if (h.song && !S.songs.some(x => x.id === h.song.id)) remote.set(h.song.id, h.song);
@@ -1812,3 +1827,69 @@ function renderWrapped(v) {
   plot.onpointerout = e => hide(e.target.closest('.col'));
   plot.onfocusin = e => show(e.target); plot.onfocusout = e => hide(e.target);
 }
+
+// ---------------------------------------------------------------- volume, mute, sleep timer, shortcuts
+const VOL_ON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7"/></svg>';
+const VOL_OFF = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6"/></svg>';
+let unmuteTo = 0.8;
+function setVolume(v) {
+  v = Math.max(0, Math.min(1, Math.round(v * 100) / 100));
+  engine.volume = S.settings.volume = v; $('vol').value = v; save();
+  $('pMute').innerHTML = v ? VOL_ON : VOL_OFF; $('pMute').title = v ? 'Mute (M)' : 'Unmute (M)';
+}
+function toggleMute() {
+  if (S.settings.volume > 0) { unmuteTo = S.settings.volume; setVolume(0); } else setVolume(unmuteTo || 0.8);
+}
+$('pMute').onclick = toggleMute;
+$('pMute').innerHTML = VOL_ON;
+function seekBy(d) { const n = engine.now(); if (n) engine.seek(Math.max(n.it.start, Math.min(n.it.end - 0.5, n.t + d))); }
+
+// Sleep timer: fades out over 10 seconds, then pauses and puts the volume back.
+const sleep = { at: 0, t: null, endKey: null };
+function setSleep(val) {
+  clearInterval(sleep.t); sleep.at = 0; sleep.endKey = null; $('sleepLeft').textContent = '';
+  if (!val) return;
+  if (val === 'end') { sleep.endKey = engine.now()?.it.key || null; sleep.endCur = engine.cur; if (!sleep.endKey) { $('sleep').value = ''; return toast('Nothing is playing'); } toast('Encore will stop after this song'); }
+  else { sleep.at = Date.now() + val * 60e3; toast(`Encore will stop in ${val < 60 ? val + ' minutes' : val / 60 + (val === 60 ? ' hour' : ' hours')}`); }
+  sleep.t = setInterval(sleepTick, 250); sleepTick();
+}
+function sleepTick() {
+  if (sleep.endKey) {
+    // Stop when playback moves on from this song (also with Repeat One, where the "next" is the same
+    // song again), fading out over the last seconds or the crossfade, whichever is longer.
+    const n = engine.now();
+    if (!n || engine.cur !== sleep.endCur) return goToSleep(true);
+    const left = n.it.end - n.t;
+    $('sleepLeft').textContent = fmt(left);
+    if (left <= Math.max(2, engine.xfade + 0.5) && !sleep.fading) { sleep.fading = true; engine.master?.gain.setTargetAtTime(0, engine.ctx.currentTime, Math.max(0.3, left / 4)); }
+    if (left < 0.4) goToSleep();
+    return;
+  }
+  const left = (sleep.at - Date.now()) / 1000;
+  $('sleepLeft').textContent = fmt(left);
+  if (left <= 10 && !sleep.fading) { sleep.fading = true; engine.master?.gain.setTargetAtTime(0, engine.ctx.currentTime, 2.5); }
+  if (left <= 0) goToSleep();
+}
+function goToSleep(now) {
+  clearInterval(sleep.t); sleep.fading = false;
+  if (engine.playing) engine.pause();
+  setTimeout(() => { engine.volume = S.settings.volume; }, now ? 0 : 300); // fade done: restore the level for next time
+  sleep.at = 0; sleep.endKey = null; $('sleep').value = ''; $('sleepLeft').textContent = '';
+  toast('Sleep timer: paused. Good night');
+}
+$('sleep').onchange = e => setSleep(e.target.value === 'end' ? 'end' : +e.target.value || 0);
+
+function showShortcuts() {
+  const rows = [['Space', 'Play / pause'], ['N / P', 'Next / previous'], ['Shift + → / ←', 'Forward / back 10 seconds'], ['Shift + ↑ / ↓', 'Volume up / down'], ['M', 'Mute'], ['S', 'Shuffle'], ['R', 'Repeat (all → one → off)'], ['L', 'Like what is playing'], ['Q', 'Queue'], ['/', 'Search'], ['→ / ←', 'Next / previous on Now Playing'], ['?', 'This list']];
+  const studio = [['Space', 'Preview the part'], ['I / O', 'Start / end at the playhead'], ['← / →', 'Move start'], ['Shift + ← / →', 'Move end']];
+  const m = $('modal');
+  m.innerHTML = `<div class="dialog glass keys"><h3>Keyboard shortcuts</h3><div class="kgrid">${rows.map(([k, d]) => `<kbd>${k}</kbd><span>${d}</span>`).join('')}</div>
+    <h4>In Parts Studio</h4><div class="kgrid">${studio.map(([k, d]) => `<kbd>${k}</kbd><span>${d}</span>`).join('')}</div><div class="btns"><button class="pill solid" data-x>Done</button></div></div>`;
+  m.hidden = false;
+  const close = () => { m.hidden = true; m.innerHTML = ''; removeEventListener('keydown', esc2, true); };
+  const esc2 = e => { if (e.key === 'Escape' || e.key === '?') { e.stopPropagation(); e.preventDefault(); close(); } };
+  addEventListener('keydown', esc2, true);
+  m.onclick = e => { if (e.target === m || e.target.closest('[data-x]')) close(); };
+  m.querySelector('[data-x]').focus();
+}
+$('keysHelp').onclick = showShortcuts;
