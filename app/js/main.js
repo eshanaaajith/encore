@@ -6,7 +6,7 @@ import { lyricsFor, setLyricsOffset, lineAt } from './lyrics.js';
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false }, queueName: '' };
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true }, queueName: '' };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
 const partById = id => S.parts.find(p => p.id === id);
@@ -1327,6 +1327,7 @@ $('qlist').addEventListener('dragend', () => { qDrag = null; $('qlist').querySel
 $('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
 $('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };
 $('xfade').onchange = () => engine.replan();
+$('autoplay').onchange = e => { S.settings.autoplay = e.target.checked; save(); if (e.target.checked) topUp(); };
 $('normalize').onchange = e => { S.settings.normalize = e.target.checked; engine.setNormalize(e.target.checked); save(); toast(e.target.checked ? 'Evening out volume between parts' : 'Playing parts at their original volume'); };
 P.track.onpointerdown = e => {
   const n = engine.now();
@@ -1380,7 +1381,7 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
   } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
   if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
   engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; engine.normalize = S.settings.normalize !== false; applyRepeat();
-  $('normalize').checked = engine.normalize;
+  $('normalize').checked = engine.normalize; $('autoplay').checked = S.settings.autoplay !== false;
   $('vol').value = S.settings.volume; $('xfade').value = S.settings.xfade; $('xfadeV').textContent = (+S.settings.xfade).toFixed(1) + 's';
   // streamed songs that were played but never saved still need their details
   for (const h of S.history) if (h.song && !S.songs.some(x => x.id === h.song.id)) remote.set(h.song.id, h.song);
@@ -1588,3 +1589,34 @@ async function startRadio(seed) {
     list.slice(1, 4).forEach(x => warm?.(x));
   } catch (e) { toast('Radio could not start: ' + e.message); }
 }
+
+// ---------------------------------------------------------------- autoplay
+// When the queue is about to run out, add similar songs so the music doesn't stop: for a radio
+// station always, otherwise when Autoplay is on and Repeat is off.
+const auto = { busy: false, tried: '' };
+const isRadioQueue = () => !!S.radio && S.queueName === `${S.radio.name} radio`;
+async function topUp() {
+  const n = engine.now(), q = engine.queue;
+  if (auto.busy || !n || !q.length) return;
+  if (q.length - 1 - n.pos > 2) return;                          // plenty left
+  const radio = isRadioQueue();
+  if (!radio && (S.settings.autoplay === false || engine.repeatAll || engine.repeatOne)) return;
+  const sig = q.length + '|' + q[q.length - 1].key;
+  if (auto.tried === sig) return;                                // one try per queue state
+  auto.busy = true; auto.tried = sig;
+  try {
+    const inQueue = new Set(q.map(it => it.songId));
+    const recent = [...new Set(q.slice(-4).map(it => it.songId))].map(songById).filter(Boolean);
+    const seed = recent[Math.floor(Math.random() * recent.length)];
+    if (!seed) return;
+    const { pool } = await radioPool({ song: seed });
+    const more = radioMix([], shuffled(pool).filter(t => !inQueue.has(t.id)), 10);
+    if (!more.length || engine.queue !== q && engine.queue.length !== q.length) return;
+    more.forEach(keep);
+    engine.enqueue(more.map(t => ({ ...itemFromSong(t), key: 'a' + t.id, auto: true })));
+    more.slice(0, 2).forEach(t => warm(t));
+    if (!radio) toast(`Autoplay: added ${plural(more.length, 'similar song')}`);
+  } catch (e) { console.warn('autoplay', e); }
+  finally { auto.busy = false; }
+}
+engine.addEventListener('change', () => { topUp(); });
