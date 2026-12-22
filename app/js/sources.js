@@ -47,6 +47,16 @@ export const audius = {
   search: async query => (await audiusGet(`/tracks/search?query=${q(query)}`)).map(mapTrack).filter(t => t.streamable),
   trending: async () => (await audiusGet('/tracks/trending?limit=24')).map(mapTrack).filter(t => t.streamable),
   streamURL: id => withApp(`/tracks/${id}/stream`),
+  // Tracks Audius considers similar (same genre, listened to by the same people).
+  related: async (trackId, limit = 30) => (await audiusGet(`/tracks/${trackId}/related?limit=${limit}`)).map(mapTrack).filter(t => t.streamable),
+  // The Audius version of a song from elsewhere (a file or a YouTube video), if there is one;
+  // otherwise the closest track by the same artist, so radio still has a starting point.
+  async match(song) {
+    const clean = x => (x || '').toLowerCase().replace(/\(.*?\)|\[.*?\]|official|video|audio|lyrics?/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+    const hits = await audius.search(`${song.artist || ''} ${song.title || ''}`.trim()).catch(() => []);
+    const t = clean(song.title), a = clean(song.artist);
+    return hits.find(h => t.includes(clean(h.title)) || clean(h.title).includes(t)) || hits.find(h => a && clean(h.artist).includes(a)) || hits[0] || null;
+  },
   // An artist's own profile and their most-played tracks; null if they aren't on Audius.
   async artist(name) {
     const users = await audiusGet(`/users/search?query=${q(name)}`);

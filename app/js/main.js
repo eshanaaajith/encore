@@ -55,6 +55,7 @@ const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state
 
 // ---------------------------------------------------------------- icons
 const I = {
+  radio: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2"/></svg>',
   mic: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>',
   heart: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>',
   heartFill: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>',
@@ -629,7 +630,7 @@ function renderArtist(v) {
     <div class="mixhead"><div class="cover round" style='${artStyle(songs[0])}'></div><div>
       <div class="eyebrow">Artist</div><h1>${esc(name)}</h1><p>${plural(songs.length, 'song')} in your library · ${plural(parts.length, 'part')}</p>
       <div class="acts">${parts.length ? `<button class="playbtn" data-act="parts" title="Play their parts">${I.play}</button>` : ''}
-        ${songs.length ? `<button class="pill" data-act="songs">Play all songs</button>` : ''}
+        ${songs.length ? `<button class="pill" data-act="songs">Play all songs</button>` : ''}<button class="pill" data-act="radio">${I.radio} Radio</button>
         <a class="pill" href="https://www.youtube.com/results?search_query=${encodeURIComponent(name)}" target="_blank" rel="noopener">Find on YouTube ↗</a></div></div></div>
     ${parts.length ? `<div class="shelf-h"><h3>Your favourite parts</h3></div>${partRows(parts, 'lib')}<div style="height:30px"></div>` : ''}
     ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${esc(s.album || '')}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
@@ -654,6 +655,7 @@ function renderArtist(v) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'parts') { playItems(parts.map(itemFromPart), 0, name, false); go('#/now'); return; }
     if (act === 'songs') { playSongs(songs, 0, name); return; }
+    if (act === 'radio') { startRadio({ artist: name }); return; }
     const card = e.target.closest('[data-r]');
     if (card) { const a = e.target.closest('[data-ra]')?.dataset.ra; if (a) { e.preventDefault(); streamAction(remoteList[+card.dataset.r], a); } return; }
     const lr = e.target.closest('[data-ls]');
@@ -1141,6 +1143,7 @@ function songMenu(song) {
     { label: 'Play', icon: I.play, run: () => { keep(song); playSongs([song], 0, song.title); } },
     { label: 'Play next', icon: I.next, run: () => { keep(song); queueSongs([song], true); } },
     { label: 'Add to queue', icon: I.addq, run: () => { keep(song); queueSongs([song], false); } },
+    { label: 'Start radio', icon: I.radio, run: () => startRadio({ song }) },
     '-',
     { label: isLiked('s', song.id) ? 'Remove from Liked' : 'Add to Liked', icon: isLiked('s', song.id) ? I.heartFill : I.heart, run: () => toggleLike('s', song.id) },
     { label: 'Add to mix', icon: '+', more: true, run: (x, y) => mixPicker(x, y, { song }) },
@@ -1540,4 +1543,48 @@ async function renderShared(v) {
     const r = e.target.closest('[data-a=play]')?.closest('.r');
     if (r) { playItems(items, +r.dataset.i, mix.name, false); go('#/now'); }
   };
+}
+
+// ---------------------------------------------------------------- radio
+// A station of similar songs from Audius, started from a song or an artist. Songs you skip early are
+// remembered for the session and kept out of later radio picks.
+const radioSkips = new Set();
+function radioMix(seedSongs, pool, max = 30) {
+  const seen = new Set(seedSongs.map(x => x.id)), perArtist = new Map(), out = [];
+  for (const t of pool) {
+    if (seen.has(t.id) || radioSkips.has(t.id) || !(t.duration > 60 && t.duration < 720)) continue; // songs, not snippets or hour-long DJ mixes
+    const a = t.artist.toLowerCase(), n = perArtist.get(a) || 0;
+    if (n >= 2) continue;                      // variety: at most two songs per artist
+    perArtist.set(a, n + 1); seen.add(t.id); out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+async function radioPool({ song, artist }) {
+  if (artist) {
+    const a = await audius.artist(artist).catch(() => null);
+    const top = (a?.tracks || []).filter(t => t.duration > 60 && t.duration < 720).slice(0, 3);
+    const rel = (await Promise.all(top.map(t => audius.related(t.trackId, 25).catch(() => [])))).flat();
+    if (!top.length) { const hits = await audius.search(artist).catch(() => []); if (hits[0]) return { seeds: [], pool: [...hits, ...await audius.related(hits[0].trackId).catch(() => [])] }; }
+    return { seeds: top.slice(0, 2), pool: interleave(rel, top.slice(2)) };
+  }
+  const base = song.provider === 'audius' ? song : await audius.match(song);
+  if (!base) return { seeds: [song], pool: [] };
+  const rel = await audius.related(base.trackId, 40).catch(() => []);
+  return { seeds: base.id === song.id ? [song] : [song], pool: base.id === song.id ? rel : [base, ...rel] };
+}
+const interleave = (a, b) => { const out = []; for (let i = 0; i < Math.max(a.length, b.length); i++) { if (a[i]) out.push(a[i]); if (b[i]) out.push(b[i]); } return out; };
+async function startRadio(seed) {
+  const name = seed.song ? seed.song.title : seed.artist;
+  toast(`Starting ${name} radio…`);
+  try {
+    const { seeds, pool } = await radioPool(seed);
+    const list = [...seeds, ...radioMix(seeds, shuffled(pool))];
+    if (list.length < 2) return toast(`Couldn't find songs like ${name} on Audius`);
+    list.forEach(keep);
+    S.radio = { name, seed: seed.song ? { songId: seed.song.id } : { artist: seed.artist } };
+    playSongs(list, 0, `${name} radio`);
+    go('#/now');
+    list.slice(1, 4).forEach(x => warm?.(x));
+  } catch (e) { toast('Radio could not start: ' + e.message); }
 }
