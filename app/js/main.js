@@ -670,6 +670,13 @@ function libraryArtists() {
 }
 const artistCards = list => `<div class="shelf">${list.map(a => `<a class="card" href="#/artist/${encodeURIComponent(a.name)}"><div class="cover round" style='${artStyle(a.songs[0])}'></div><b>${esc(a.name)}</b><small>${plural(a.songs.length, 'song')}${a.parts ? ' · ' + plural(a.parts, 'part') : ''}</small></a>`).join('')}</div>`;
 
+// ---- search filters and recent searches
+let searchFilter = 'all';
+const recentSearches = () => { try { return JSON.parse(localStorage.getItem('encore.searches')) || []; } catch { return []; } };
+function noteSearch(q) {
+  q = q.trim(); if (q.length < 2) return;
+  localStorage.setItem('encore.searches', JSON.stringify([q, ...recentSearches().filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 8)));
+}
 function renderSearch(v) {
   const raw = $('q').value.trim(), ql = raw.toLowerCase(), ytId = parseYouTube(raw);
   const match = s => [s.title, s.artist, s.album].some(x => x?.toLowerCase().includes(ql));
@@ -677,14 +684,18 @@ function renderSearch(v) {
   const parts = ql ? S.parts.filter(p => p.name.toLowerCase().includes(ql) || match(songById(p.songId) || {})) : [];
   const artists = ql ? libraryArtists().filter(a => a.name.toLowerCase().includes(ql)) : [];
   let remoteList = [];
+  const show = k => !raw || searchFilter === 'all' || searchFilter === k;
   v.innerHTML = `<div class="page">
     <h1>${ytId ? 'YouTube link' : raw ? `Results for “${esc(raw)}”` : 'Search'}</h1>
+    ${raw && !ytId ? `<div class="chips sfilter">${[['all', 'All'], ['songs', 'Songs'], ['parts', 'Parts'], ['artists', 'Artists'], ['audius', 'Audius']].map(([k, l]) => `<button class="chip ${searchFilter === k ? 'on' : ''}" data-sf="${k}">${l}</button>`).join('')}</div>` : ''}
+    ${!raw && recentSearches().length ? `<div class="shelf-h"><h3>Recent searches</h3><button class="link-btn" data-act="clear-searches">Clear</button></div><div class="chips recent-q" style="margin:0 0 26px">${recentSearches().map((x, i) => `<button class="chip" data-rq="${i}">${esc(x)}</button>`).join('')}</div>` : ''}
     ${!raw ? `<div class="paste glass"><b>Clip from YouTube</b><span>Paste a YouTube link in the search bar to play or clip any video.</span></div>` : ''}
     ${ytId ? '<div id="ytRes"><div class="muted-note">Looking up the video…</div></div>' : ''}
-    ${artists.length ? `<div class="shelf-h"><h3>Artists</h3></div>${artistCards(artists.slice(0, 6))}` : ''}
-    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, 8).map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
-    ${parts.length ? `<div class="shelf-h"><h3>Your parts</h3></div>${partRows(parts.slice(0, 8), 'lib')}<div style="height:30px"></div>` : ''}
-    ${ytId ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes">${skeletonCards()}</div>`}
+    ${artists.length && show('artists') ? `<div class="shelf-h"><h3>Artists</h3></div>${artistCards(artists.slice(0, searchFilter === 'artists' ? 60 : 6))}` : ''}
+    ${songs.length && show('songs') ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, searchFilter === 'songs' ? 200 : 8).map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    ${parts.length && show('parts') ? `<div class="shelf-h"><h3>Your parts</h3></div>${partRows(parts.slice(0, searchFilter === 'parts' ? 200 : 8), 'lib')}<div style="height:30px"></div>` : ''}
+    ${raw && !ytId && searchFilter !== 'all' && searchFilter !== 'audius' && !{ songs, parts, artists }[searchFilter].length ? `<div class="muted-note" style="margin-bottom:20px">No ${searchFilter} in your library match “${esc(raw)}”.</div>` : ''}
+    ${ytId || !show('audius') ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes">${skeletonCards()}</div>`}
   </div>`;
   const token = renderSearch.token = {};
   if (ytId) cached('yt:' + ytId, () => youtubeInfo(ytId)).then(t => {
@@ -692,13 +703,17 @@ function renderSearch(v) {
     remoteList = [S.songs.find(x => x.id === t.id) || t];
     $('ytRes').innerHTML = streamCards(remoteList);
   });
-  else cached('au:' + ql, () => ql ? audius.search(raw) : audius.trending()).then(list => {
+  else if (show('audius')) cached('au:' + ql, () => ql ? audius.search(raw) : audius.trending()).then(list => {
     if (renderSearch.token !== token || !$('auRes')) return;
     remoteList = list;
     list.slice(0, 8).forEach(warm); // look up where the top results are stored before anyone clicks
     $('auRes').innerHTML = list.length ? streamCards(list) : '<div class="muted-note">Nothing on Audius for that. Mainstream releases are rarely there; paste a YouTube link instead.</div>';
   }).catch(e => { if ($('auRes')) $('auRes').innerHTML = `<div class="muted-note">Could not reach Audius: ${esc(e.message)}</div>`; });
   v.onclick = e => {
+    const sf = e.target.closest('[data-sf]'); if (sf) { searchFilter = sf.dataset.sf; return render(); }
+    const rq = e.target.closest('[data-rq]'); if (rq) { $('q').value = recentSearches()[+rq.dataset.rq]; return render(); }
+    if (e.target.closest('[data-act=clear-searches]')) { localStorage.removeItem('encore.searches'); return render(); }
+    if (raw && !ytId && e.target.closest('button, a, .r, .card')) noteSearch(raw); // a search that led somewhere is worth remembering
     const card = e.target.closest('[data-r]');
     if (card) { const a = e.target.closest('[data-ra]')?.dataset.ra; if (a) { e.preventDefault(); streamAction(remoteList[+card.dataset.r], a); } return; }
     const lr = e.target.closest('[data-ls]');
@@ -1428,6 +1443,7 @@ P.track.onpointerdown = e => {
 };
 let searchT;
 $('q').oninput = () => { clearTimeout(searchT); searchT = setTimeout(() => { if (route.name !== 'search') go('#/search'); else render(); }, 140); };
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !parseYouTube($('q').value)) noteSearch($('q').value); });
 $('q').onfocus = () => { if (route.name !== 'search' && $('q').value.trim()) go('#/search'); };
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; render(); e.target.blur(); } };
 

@@ -570,3 +570,4 @@ body.yt-big.lyr-on .ytdock.big { left: 6%; transform: none; width: min(900px, 50
 .sortby select { background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; padding: 6px 10px; font: inherit; }
 .sortby select option { background: #1b1b1f; }
 a.alb { color: var(--dim); } a.alb:hover { color: #fff; text-decoration: underline; }
+.sfilter { margin: -6px 0 22px; }
