@@ -80,6 +80,7 @@ function readID3(ab) {
     if (id === 'TIT2') out.title = text(d);
     else if (id === 'TPE1') out.artist = text(d);
     else if (id === 'TALB') out.album = text(d);
+    else if (id === 'TRCK') out.track = parseInt(text(d)) || undefined; // "3/12" -> 3
     else if (id === 'APIC' && !out.cover) {
       const enc = d[0];
       let i = 1;

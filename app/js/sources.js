@@ -40,7 +40,7 @@ async function audiusGet(path) {
 }
 const mapTrack = t => ({
   id: 'au:' + t.id, provider: 'audius', trackId: t.id, title: t.title, artist: t.user?.name || 'Unknown artist',
-  album: t.genre || '', duration: t.duration, plays: t.play_count || 0, artUrl: t.artwork?.['480x480'] || t.artwork?.['150x150'] || null,
+  album: '', genre: t.genre || '', duration: t.duration, plays: t.play_count || 0, artUrl: t.artwork?.['480x480'] || t.artwork?.['150x150'] || null,
   link: t.permalink ? 'https://audius.co' + t.permalink : 'https://audius.co', streamable: t.is_streamable !== false && !t.is_stream_gated && !t.stream_conditions, // gated (premium / follow-to-listen) tracks return 403
 });
 export const audius = {

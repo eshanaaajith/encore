@@ -6,7 +6,7 @@ import { lyricsFor, setLyricsOffset, lineAt } from './lyrics.js';
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true }, queueName: '',
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { libSort: 'added', xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true }, queueName: '',
   stats: { v: 1, days: {}, songs: {}, parts: {}, artists: {}, sources: {} } };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
@@ -141,7 +141,7 @@ async function addFiles(files) {
       let color = hashColor(base);
       if (tags.cover) try { color = await coverColor(tags.cover); } catch { tags.cover = null; }
       const s = { id, name: f.name, size: f.size, blob: f, title: tags.title || ft.trim(), artist: tags.artist || fa?.trim() || 'Unknown artist',
-        album: tags.album || '', duration: buf.duration, cover: tags.cover || null, peaks, color, addedAt: Date.now() };
+        album: tags.album || '', track: tags.track, duration: buf.duration, cover: tags.cover || null, peaks, color, addedAt: Date.now() };
       audioCache.setFull(id, buf);
       s.provider = 'local';
       await db.putSong(s);
@@ -217,7 +217,7 @@ let route = { name: 'home' };
 function parseRoute() {
   const [name = 'home', rawId] = location.hash.replace(/^#\/?/, '').split('/');
   const id = rawId && decodeURIComponent(rawId);
-  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked', 'shared', 'wrapped'].includes(name) ? name : 'home', id };
+  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked', 'shared', 'wrapped', 'album'].includes(name) ? name : 'home', id };
 }
 addEventListener('hashchange', () => {
   const was = route.name;
@@ -233,7 +233,7 @@ function render(animate) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
   document.body.dataset.route = route.name; // phones show the full player only on Now Playing
   const v = $('view');
-  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared, wrapped: renderWrapped };
+  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared, wrapped: renderWrapped, album: renderAlbum };
   if (route.name !== 'now') nowState.flow = null;
   updateDock();
   views[route.name](v);
@@ -350,27 +350,70 @@ async function newMix() {
 
 // ---------------------------------------------------------------- LIBRARY
 let libTab = 'songs';
+let libFilter = '';
+const SORTS = {
+  added: { label: 'Recently added', cmp: (a, b) => (b.addedAt || 0) - (a.addedAt || 0) },
+  title: { label: 'Title', cmp: (a, b) => a.title.localeCompare(b.title) },
+  artist: { label: 'Artist', cmp: (a, b) => a.artist.localeCompare(b.artist) || (a.album || '').localeCompare(b.album || '') || a.title.localeCompare(b.title) },
+  played: { label: 'Most played', cmp: (a, b) => (S.stats.songs[b.id]?.s || 0) - (S.stats.songs[a.id]?.s || 0) },
+  length: { label: 'Length', cmp: (a, b) => (b.duration || 0) - (a.duration || 0) },
+};
+const sortSongs = (list, by) => [...list].sort((SORTS[by] || SORTS.added).cmp);
+// Albums come from the tags of your own files (Audius and YouTube don't give albums).
+const albumKey = s => `${s.album} — ${splitArtists(s.artist)[0] || ''}`;
+function albumList() {
+  const m = new Map();
+  for (const s of S.songs) if (s.album) { const k = albumKey(s); if (!m.has(k)) m.set(k, { key: k, name: s.album, artist: splitArtists(s.artist)[0] || s.artist, songs: [] }); m.get(k).songs.push(s); }
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+function renderAlbum(v) {
+  const a = albumList().find(x => x.key === route.id);
+  if (!a) return go('#/library');
+  const songs = [...a.songs].sort((x, y) => (x.track || 0) - (y.track || 0) || (x.addedAt || 0) - (y.addedAt || 0));
+  const sec = songs.reduce((t, s) => t + (s.duration || 0), 0);
+  const parts = id => S.parts.filter(p => p.songId === id).length;
+  v.innerHTML = `<div class="page"><div class="mixhead"><div class="cover"><div style='width:100%;height:100%;${artStyle(songs[0])}'></div></div><div>
+    <div class="eyebrow">Album</div><h1>${esc(a.name)}</h1><p>${artistLinks(a.artist)} · ${plural(songs.length, 'song')} · ${Math.max(1, Math.round(sec / 60))} min</p>
+    <div class="acts"><button class="playbtn" data-act="play" title="Play">${I.play}</button><button class="pill" data-act="shuffle">Shuffle</button><button class="pill" data-act="radio">${I.radio} Radio</button></div></div></div>
+    <div class="rows glass">${songs.map((s, i) => `<div class="r" data-i="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm"></span><span class="hide-sm">${parts(s.id) ? `<span class="chip-n">✂ ${parts(s.id)}</span>` : ''}</span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button>${likeBtn('s', s.id)}</span></div>`).join('')}</div></div>`;
+  v.onclick = e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'play') return playSongs(songs, 0, a.name);
+    if (act === 'shuffle') return playItems(songs.map(itemFromSong), null, a.name, true);
+    if (act === 'radio') return startRadio({ song: songs[0] });
+    const r = e.target.closest('.r[data-i]');
+    if (r && e.target.closest('[data-a=play]')) playSongs(songs, +r.dataset.i, a.name);
+  };
+  v.ondblclick = e => { const r = e.target.closest('.r[data-i]'); if (r && !e.target.closest('button')) playSongs(songs, +r.dataset.i, a.name); };
+}
 function renderLibrary(v) {
   const q = $('q').value.trim().toLowerCase();
-  const match = s => !q || [s.title, s.artist, s.album].some(x => x?.toLowerCase().includes(q));
-  const songs = [...S.songs].sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)).filter(match);
+  const match = s => !q || [s.title, s.artist, s.album, s.genre].some(x => x?.toLowerCase().includes(q));
+  const partCount = new Map(); for (const p of S.parts) partCount.set(p.songId, (partCount.get(p.songId) || 0) + 1);
+  const F = { files: s => s.provider === 'local', audius: s => s.provider === 'audius', youtube: s => s.provider === 'youtube', liked: s => isLiked('s', s.id), parts: s => partCount.has(s.id) };
+  const songs = sortSongs(S.songs.filter(s => match(s) && (!libFilter || F[libFilter](s))), S.settings.libSort);
   const parts = S.parts.filter(p => { const s = songById(p.songId); return !q || p.name.toLowerCase().includes(q) || (s && match(s)); });
   const nowKey = engine.now()?.it.key;
   v.innerHTML = `<div class="page">
     <div class="lib-head"><h1>${q ? `Results for “${esc($('q').value.trim())}”` : 'Library'}</h1><button class="pill" data-act="newmix">${'＋'} New mix</button><button class="pill solid" data-act="add">Add music</button></div>
     ${!S.songs.length ? emptyLibrary() : `
-    <div class="seg-tabs"><button data-tab="songs" class="${libTab === 'songs' ? 'on' : ''}">Songs · ${songs.length}</button><button data-tab="parts" class="${libTab === 'parts' ? 'on' : ''}">Parts · ${parts.length}</button><button data-tab="mixes" class="${libTab === 'mixes' ? 'on' : ''}">Mixes · ${S.mixes.length}</button></div>
-    ${libTab === 'songs' ? `<div class="rows glass">
+    <div class="seg-tabs"><button data-tab="songs" class="${libTab === 'songs' ? 'on' : ''}">Songs · ${songs.length}</button><button data-tab="parts" class="${libTab === 'parts' ? 'on' : ''}">Parts · ${parts.length}</button>${albumList().length ? `<button data-tab="albums" class="${libTab === 'albums' ? 'on' : ''}">Albums · ${albumList().length}</button>` : ''}<button data-tab="mixes" class="${libTab === 'mixes' ? 'on' : ''}">Mixes · ${S.mixes.length}</button></div>
+    ${libTab === 'songs' ? `<div class="lib-tools"><div class="chips">${[['', 'All'], ['files', 'Files'], ['audius', 'Audius'], ['youtube', 'YouTube'], ['liked', 'Liked'], ['parts', 'Has parts']].filter(([k]) => !k || S.songs.some(F[k])).map(([k, l]) => `<button class="chip ${libFilter === k ? 'on' : ''}" data-filter="${k}">${l}</button>`).join('')}</div>
+      <label class="sortby">Sort by <select id="libSort">${Object.entries(SORTS).map(([k, x]) => `<option value="${k}" ${S.settings.libSort === k ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label></div>
+      ${songs.length ? '' : '<div class="muted-note" style="margin:10px 4px 20px">No songs match this filter.</div>'}
+      <div class="rows glass">
       <div class="r head"><span class="idx">#</span><span></span><span>Title</span><span class="hide-sm">Album</span><span class="hide-sm">Parts</span><span>Time</span><span></span></div>
       ${songs.map((s, i) => { const n = S.parts.filter(p => p.songId === s.id).length; return `<div class="r ${nowKey === 's' + s.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}">
         <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div>
-        <span class="muted hide-sm">${sourceBadge(s) || esc(s.album)}</span><span class="hide-sm">${n ? `<span class="chip-n">✂ ${n}</span>` : ''}</span><span class="num">${fmt(s.duration)}</span>
+        <span class="muted hide-sm">${s.album ? `<a href="#/album/${encodeURIComponent(albumKey(s))}" class="alb">${esc(s.album)}</a>` : sourceBadge(s)}</span><span class="hide-sm">${n ? `<span class="chip-n">✂ ${n}</span>` : ''}</span><span class="num">${fmt(s.duration)}</span>
         <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button>${likeBtn('s', s.id)}<button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button><button class="ico" data-a="del" title="Remove">${I.trash}</button><button class="ico" data-more title="More options">${I.more}</button></span></div>`; }).join('') || '<div class="muted-note">No songs match.</div>'}
-    </div>` : libTab === 'parts' ? partRows(parts, 'lib') : `<div class="shelf">${likedCard()}${S.mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${m.parts.length}</span></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}<div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>`}`}
+    </div>` : libTab === 'parts' ? partRows(parts, 'lib') : libTab === 'albums' ? `<div class="shelf">${albumList().map(a => `<a class="card" href="#/album/${encodeURIComponent(a.key)}"><div class="cover" style='${artStyle(a.songs[0])}'></div><b>${esc(a.name)}</b><small>${esc(a.artist)} · ${plural(a.songs.length, 'song')}</small></a>`).join('')}</div>` : `<div class="shelf">${likedCard()}${S.mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${m.parts.length}</span></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}<div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>`}`}
   </div>`;
   v.onclick = async e => {
     const tab = e.target.closest('[data-tab]');
     if (tab) { libTab = tab.dataset.tab; return render(); }
+    const fc = e.target.closest('[data-filter]');
+    if (fc) { libFilter = fc.dataset.filter; return render(); }
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'add') return $('fileIn').click();
     if (act === 'newmix') { const m = await newMix(); if (m) go('#/mix/' + m.id); return; }
@@ -387,6 +430,7 @@ function renderLibrary(v) {
       else if (a === 'next' || a === 'queue') queueSongs([s], a === 'next');
     } else partRowAction(parts, +row.dataset.i, a, null);
   };
+  $('libSort') && ($('libSort').onchange = e => { S.settings.libSort = e.target.value; save(); render(); });
   v.ondblclick = e => {
     const row = e.target.closest('.r[data-i]');
     if (!row || e.target.closest('button')) return;
@@ -1420,7 +1464,7 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
 (async () => {
   try {
     S.songs = await db.allSongs() || [];
-    S.songs.forEach(x => x.provider ??= 'local');
+    S.songs.forEach(x => { x.provider ??= 'local'; if (x.provider === 'audius' && x.genre === undefined) { x.genre = x.album || ''; x.album = ''; db.putSong(x); } }); // Audius genres used to be stored as the album
     const saved = await db.get('state');
     if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); S.history = saved.history || []; Object.assign(S.settings, saved.settings || {}); S.stats = saved.stats || S.stats; }
   } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
