@@ -235,7 +235,12 @@ export class Engine extends EventTarget {
     this.voices.delete(v);
     if (v.killed || v.gen !== this.gen) return;
     if (v.next) this.promote(v.next, v.gen);
-    else if (this.cur === v) { this.playing = false; this.cur = null; this.emit(); }
+    else if (this.cur === v) {
+      // The next part wasn't ready in time (slow download): start it as soon as it is, rather than stopping.
+      const np = this.nextPos(v.pos);
+      if (np != null) return this.start(np);
+      this.playing = false; this.cur = null; this.emit();
+    }
   }
 
   promote(v, gen) {
@@ -257,9 +262,10 @@ export class Engine extends EventTarget {
     const np = this.nextPos(v.pos);
     if (np == null) return;
     const it = this.queue[np];
+    const plan = v.plan = (v.plan || 0) + 1; // a queue edit re-plans; an older plan finishing late is ignored
     let audio;
-    try { audio = await this.prepare(it); } catch { return; }
-    if (gen !== this.gen || v.killed || this.cur !== v) return;
+    try { audio = await this.prepare(it); } catch (e) { console.warn('next part failed', e); return; }
+    if (gen !== this.gen || v.killed || this.cur !== v || v.plan !== plan) return;
     const xf = Math.min(this.xfade, v.len / 2, (it.end - it.start) / 2);
     const fadeIn = Math.max(it.fadeIn, xf);
     if (v.kind === 'youtube') {
@@ -321,6 +327,47 @@ export class Engine extends EventTarget {
     if (this.playing) this.start(pos, off);
     else { this.paused = { pos, offset: off }; this.emit(); }
   }
+  // ---- editing the queue while it plays. Positions shift, so every stored position is remapped,
+  // and the already-scheduled next part is re-planned.
+  remap(f) {
+    this.pos = f(this.pos);
+    for (const v of this.voices) v.pos = f(v.pos);
+    if (this.paused) this.paused.pos = f(this.paused.pos);
+    this.replan();
+    this.emit();
+  }
+  // Insert items right after the current part (next) or at the end; starts playing if nothing is queued.
+  enqueue(items, next = false) {
+    if (!items.length) return;
+    if (!this.queue.length || (!this.playing && !this.paused && !this.cur)) { this.queue = []; return this.setQueue(items, 0); }
+    const at = next ? this.pos + 1 : this.queue.length;
+    this.queue = [...this.queue.slice(0, at), ...items, ...this.queue.slice(at)];
+    this.remap(p => p);
+  }
+  removeAt(i) {
+    if (i < 0 || i >= this.queue.length) return;
+    if (i === this.pos) { // removing what's playing: go on to the next part
+      this.queue = this.queue.filter((_, k) => k !== i);
+      if (!this.queue.length) return this.stop();
+      return this.start(Math.min(i, this.queue.length - 1));
+    }
+    this.queue = this.queue.filter((_, k) => k !== i);
+    this.remap(p => (p > i ? p - 1 : p));
+  }
+  move(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= this.queue.length || to >= this.queue.length) return;
+    const q = [...this.queue], [x] = q.splice(from, 1);
+    q.splice(to, 0, x);
+    this.queue = q;
+    this.remap(p => p === from ? to : from < p && p <= to ? p - 1 : to <= p && p < from ? p + 1 : p);
+  }
+  // Drop everything after the current part.
+  clearUpcoming() {
+    if (!this.queue.length) return;
+    this.queue = this.queue.slice(0, this.pos + 1);
+    this.remap(p => p);
+  }
+
   next() { if (this.queue.length) this.start((this.pos + 1) % this.queue.length); }
   prev() {
     const n = this.now();
