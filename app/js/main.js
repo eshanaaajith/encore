@@ -896,6 +896,7 @@ function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.
 $('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
 $('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
 $('np').onclick = () => go('#/now');
+$('ytClose').onclick = () => { engine.pause(); toast('Paused. Press play to continue.'); };
 $('pMini').onclick = () => {
   if (route.name !== 'now') { poppedOut = false; go('#/now'); return; }
   poppedOut = !poppedOut;

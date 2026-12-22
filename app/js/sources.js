@@ -169,10 +169,12 @@ export class YouTubePlayer {
     // A fresh player can still drop the first command: nudge it until it is playing or buffering.
     for (const wait of [1200, 2500, 4000]) {
       await new Promise(r => setTimeout(r, wait));
-      if (this.playToken !== token || this.stopped || [1, 3].includes(this.state)) return;
+      if (this.playToken !== token) return;
+      if ([1, 3].includes(this.state)) { this.playToken = null; return; } // started: done retrying
       if (wait === 2500) this.p.loadVideoById({ videoId: this.videoId, startSeconds: start ?? 0 });
       else this.p.playVideo();
     }
+    if (this.playToken === token) this.playToken = null;
   }
   pause() { this.playToken = null; this.p?.pauseVideo?.(); }
   seek(t) { this.p?.seekTo?.(t, true); }

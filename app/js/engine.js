@@ -168,6 +168,8 @@ export class Engine extends EventTarget {
         if (k >= 1) finish(false);
         return;
       }
+      // Paused from inside the YouTube player (a click on the video): pause Encore too, so the UI matches.
+      if (p.state === 2 && v === this.cur && performance.now() - startedAt > 1500 && p.playToken == null) { this.pause(); return; }
       const d = p.duration();
       if (d && end > d) {
         end = d; len = Math.max(0.05, end - startT); v.len = len;

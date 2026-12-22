@@ -320,3 +320,8 @@ body.dragging #dropzone { display: grid; }
   box-shadow: 0 40px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.12); }
 .ytdock.big .ytslot { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; }
 .ytdock.big small { display: none; }
+.ytclose { position: absolute; top: 14px; right: 14px; z-index: 5; width: 28px; height: 28px; border-radius: 50%;
+  background: rgba(0,0,0,.65); color: #fff; backdrop-filter: blur(8px); opacity: 0; transition: opacity .2s, background .2s; }
+.ytdock:hover .ytclose, .ytclose:focus-visible { opacity: 1; }
+.ytclose:hover { background: rgba(0,0,0,.85); }
+.ytdock.big .ytclose { display: none; }
