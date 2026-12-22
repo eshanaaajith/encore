@@ -1,0 +1,11 @@
+# Cloudflare Pages response headers (this file is not served itself).
+# The service worker and the page must always be checked for updates, or users keep an old version.
+/sw.js
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/
+  Cache-Control: no-cache
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
