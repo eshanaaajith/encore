@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Encore — Now Playing (design mockup v2)</title>
+<style>
+:root{
+  --text:#fff; --dim:rgba(255,255,255,.62); --faint:rgba(255,255,255,.38);
+  --glass:rgba(40,44,52,.42); --glass-hi:rgba(255,255,255,.10); --stroke:rgba(255,255,255,.14);
+  --blur:saturate(160%) blur(28px);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a0b0d;color:var(--text);
+  font:14px/1.4 "SF Pro Display","Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button{all:unset;cursor:pointer;display:grid;place-items:center;color:inherit}
+svg{display:block}
+
+/* ambient background taken from the current cover */
+#ambient{position:fixed;inset:-15%;filter:blur(90px) saturate(140%);opacity:.75;transition:background 900ms ease}
+.vignette{position:fixed;inset:0;background:radial-gradient(ellipse at center,transparent 30%,rgba(5,6,8,.75) 100%)}
+
+.glass{background:var(--glass);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+  border:1px solid var(--stroke);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 18px 50px rgba(0,0,0,.35)}
+
+/* top bar */
+.topbar{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:6px;padding:6px;border-radius:999px;width:min(880px,calc(100% - 40px))}
+.ico{width:34px;height:34px;border-radius:50%;color:var(--dim);transition:background .2s,color .2s}
+.ico:hover{background:var(--glass-hi);color:var(--text)}
+.ico.on{background:rgba(255,255,255,.9);color:#0b0c0e}
+.tabs{display:flex;gap:2px;margin:0 6px}
+.tab{padding:8px 14px;border-radius:999px;color:var(--dim);font-weight:600;font-size:13px;transition:.2s}
+.tab:hover{color:var(--text)}
+.tab.on{background:rgba(255,255,255,.14);color:var(--text)}
+.search{flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-radius:999px;background:rgba(0,0,0,.28);color:var(--faint);font-size:13px}
+.search input{all:unset;flex:1;color:var(--text)}
+
+/* stage */
+.stage{position:fixed;inset:0;display:grid;place-items:center;perspective:1400px}
+.label{position:fixed;top:96px;left:0;right:0;text-align:center;color:var(--faint);font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
+.flow{position:relative;width:300px;height:400px;transform-style:preserve-3d;margin-top:-30px}
+.card{position:absolute;inset:0;border-radius:22px;overflow:hidden;cursor:pointer;
+  transition:transform 650ms cubic-bezier(.2,.8,.2,1),opacity 650ms,filter 650ms;
+  box-shadow:0 40px 80px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.12)}
+.card .bg{position:absolute;inset:0}
+.card .word{position:absolute;left:0;right:0;top:44%;text-align:center;font-weight:900;font-size:86px;letter-spacing:-4px;line-height:.85;
+  color:rgba(255,255,255,.16);-webkit-text-stroke:1px rgba(255,255,255,.35);text-transform:uppercase}
+.card .shade{position:absolute;inset:0;background:linear-gradient(180deg,transparent 45%,rgba(0,0,0,.72))}
+.card .meta{position:absolute;left:20px;right:20px;bottom:20px}
+.card .meta b{display:block;font-size:24px;letter-spacing:-.5px}
+.card .meta span{color:var(--dim);font-weight:600}
+.card .part{display:inline-flex;align-items:center;gap:6px;margin-bottom:10px;padding:5px 10px;border-radius:999px;font-size:11.5px;font-weight:700;
+  background:rgba(255,255,255,.16);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.2)}
+.card .pos{position:absolute;top:16px;right:16px;font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;background:rgba(0,0,0,.4);color:var(--dim)}
+.card.current .pos{background:#fff;color:#000}
+/* reflection */
+.card:after{content:"";position:absolute;inset:0;background:linear-gradient(115deg,rgba(255,255,255,.14),transparent 35%);pointer-events:none}
+
+.arrow{position:fixed;top:50%;width:46px;height:46px;border-radius:50%;margin-top:-50px;z-index:4;color:var(--dim)}
+.arrow:hover{color:#fff}
+.arrow.l{left:28px}.arrow.r{right:28px}
+
+/* player pill */
+.player{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:5;width:min(880px,calc(100% - 40px));border-radius:26px;padding:10px 12px 12px}
+.row{display:flex;align-items:center;gap:8px}
+.ctl{width:40px;height:40px;border-radius:50%;color:var(--text)}
+.ctl:hover{background:var(--glass-hi)}
+.ctl.big{width:44px;height:44px}
+.np{flex:1;display:flex;align-items:center;gap:12px;min-width:0;margin:0 8px;padding:6px 8px;border-radius:14px;background:rgba(0,0,0,.22)}
+.np .art{width:40px;height:40px;border-radius:8px;flex:none}
+.np b{display:block;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.np small{color:var(--dim);font-size:12px}
+.np .tg{margin-left:auto;font-size:11px;font-weight:700;color:var(--text);padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.14);white-space:nowrap}
+.ctl.on{color:#fff;background:rgba(255,255,255,.18)}
+.seek{display:flex;align-items:center;gap:10px;margin:8px 10px 0;color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.track{flex:1;height:4px;border-radius:2px;background:rgba(255,255,255,.18);position:relative;cursor:pointer}
+.track .band{position:absolute;top:-4px;height:12px;border-radius:4px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.45)}
+.track .fill{position:absolute;left:0;top:0;height:100%;border-radius:2px;background:#fff;transition:width .25s linear}
+.track .knob{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 2px 8px rgba(0,0,0,.5);transition:left .25s linear}
+
+/* queue chips strip (next 5 small) */
+.queue{position:fixed;right:28px;bottom:150px;z-index:4;width:260px;border-radius:20px;padding:12px}
+.queue h4{margin:2px 6px 8px;font-size:12px;color:var(--faint);letter-spacing:.1em;text-transform:uppercase}
+.qi{display:flex;align-items:center;gap:10px;padding:6px;border-radius:12px;cursor:pointer}
+.qi:hover{background:var(--glass-hi)}
+.qi .art{width:36px;height:36px;border-radius:7px;flex:none}
+.qi b{display:block;font-size:13px}
+.qi small{color:var(--dim);font-size:11.5px}
+.qi.now b{color:#fff}
+.qi .eq{margin-left:auto;display:flex;gap:2px;align-items:flex-end;height:14px}
+.qi .eq i{width:3px;background:#fff;border-radius:1px;animation:eq 900ms ease-in-out infinite}
+.qi .eq i:nth-child(2){animation-delay:-300ms}.qi .eq i:nth-child(3){animation-delay:-600ms}
+@keyframes eq{0%,100%{height:4px}50%{height:14px}}
+</style>
+</head>
+<body>
+<div id="ambient"></div><div class="vignette"></div>
+
+<div class="topbar glass">
+  <button class="ico" title="Library"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v16M9 4v16M14 5l5 15"/></svg></button>
+  <div class="tabs"><span class="tab on">Now Playing</span><span class="tab">Home</span><span class="tab">Library</span><span class="tab">Parts Studio</span></div>
+  <label class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input placeholder="Search songs, artists, parts"></label>
+  <button class="ico" title="Clip a part"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg></button>
+  <button class="ico" title="New playlist"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
+</div>
+
+<div class="label" id="label">Late Night Hooks · part mix</div>
+<div class="stage"><div class="flow" id="flow"></div></div>
+<button class="arrow l glass" id="prevA"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m15 18-6-6 6-6"/></svg></button>
+<button class="arrow r glass" id="nextA"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m9 18 6-6-6-6"/></svg></button>
+
+<div class="queue glass" id="queue" style="display:none"><h4>Up next</h4><div id="qlist"></div></div>
+
+<div class="player glass">
+  <div class="row">
+    <button class="ctl" id="pPrev"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6zM21.5 18V6L13 12z"/></svg></button>
+    <button class="ctl big" id="pPlay"><svg id="ppIcon" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+    <button class="ctl" id="pNext"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M13 6v12l8.5-6zM2.5 6v12L11 12z"/></svg></button>
+    <div class="np"><div class="art" id="npArt"></div><div style="min-width:0"><b id="npT"></b><small id="npS"></small></div><span class="tg" id="npP"></span></div>
+    <button class="ctl on" title="Repeat this part"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg></button>
+    <button class="ctl" title="Lyrics"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
+    <button class="ctl" title="Queue" id="qBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h13M3 12h13M3 18h9M19 14v7l-3-2"/></svg></button>
+    <button class="ctl" title="Volume"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
+  </div>
+  <div class="seek"><span id="tNow">1:51</span><div class="track"><div class="band" id="band"></div><div class="fill" id="fill"></div><div class="knob" id="knob"></div></div><span id="tEnd">3:41</span></div>
+</div>
+
+<script>
+// invented songs; colours stand in for album art
+const Q=[
+ {t:"Midnight Static",a:"Hollow Coast",p:"Bridge",s:102,e:144,d:221,c:["#1e3a5f","#7dd3fc"],w:"Static"},
+ {t:"Paper Moons",a:"Mira Vale",p:"Last chorus",s:165,e:205,d:232,c:["#3b0d0d","#ef4444"],w:"Moons"},
+ {t:"Neon Rain",a:"Juno Park",p:"The drop",s:58,e:96,d:198,c:["#0f172a","#a78bfa"],w:"Rain"},
+ {t:"Low Tide",a:"The Lanterns",p:"Intro riff",s:0,e:24,d:240,c:["#052e2b","#5eead4"],w:"Tide"},
+ {t:"Velvet Sky",a:"Oak & Ember",p:"Chorus",s:71,e:110,d:207,c:["#18181b","#e4e4e7"],w:"Velvet"},
+ {t:"Golden Hour",a:"Sunday Static",p:"Hook",s:44,e:79,d:189,c:["#3f2a00","#fde047"],w:"Gold"},
+ {t:"Afterglow",a:"Mira Vale",p:"Outro",s:180,e:214,d:226,c:["#3b0a2a","#f9a8d4"],w:"Glow"},
+];
+let cur=2,playing=true,tick=0;
+const $=id=>document.getElementById(id);
+const fmt=s=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
+const art=q=>`background:radial-gradient(circle at 30% 25%,${q.c[1]}cc,transparent 55%),radial-gradient(circle at 80% 90%,${q.c[1]}55,transparent 50%),linear-gradient(160deg,${q.c[0]},#050505)`;
+
+$('flow').innerHTML=Q.map((q,i)=>`<div class="card" data-i="${i}"><div class="bg" style="${art(q)}"></div><div class="word" style="font-size:${Math.min(86,520/q.w.length)}px">${q.w}</div><div class="shade"></div><span class="pos"></span>
+ <div class="meta"><span class="part">✂ ${q.p} · ${fmt(q.s)}–${fmt(q.e)}</span><b>${q.t}</b><span>${q.a}</span></div></div>`).join('');
+const cards=[...document.querySelectorAll('.card')];
+cards.forEach(c=>c.onclick=()=>go(+c.dataset.i));
+
+function layout(){
+  cards.forEach((c,i)=>{
+    const o=i-cur,ab=Math.abs(o);
+    const x=o*200+(o?Math.sign(o)*70:0), z=-ab*170, ry=o?-Math.sign(o)*32:0, s=o?.86:1;
+    c.style.transform=`translateX(${x}px) translateZ(${z}px) rotateY(${ry}deg) scale(${s})`;
+    c.style.zIndex=10-ab; c.style.opacity=ab>3?0:1; c.style.filter=o?`brightness(${.75-ab*.1})`:"none";
+    c.classList.toggle('current',!o);
+    c.querySelector('.pos').textContent=!o?"NOW":o>0?(o===1?"NEXT":"+"+o):"PLAYED";
+  });
+  const q=Q[cur];
+  $('ambient').style.background=`radial-gradient(circle at 50% 40%,${q.c[1]},transparent 55%),radial-gradient(circle at 15% 80%,${q.c[0]},transparent 60%),#0a0b0d`;
+  $('npArt').style.cssText=art(q);$('npT').textContent=q.t;$('npS').textContent=q.a;$('npP').textContent="✂ "+q.p;
+  $('band').style.left=q.s/q.d*100+"%";$('band').style.width=(q.e-q.s)/q.d*100+"%";$('tEnd').textContent=fmt(q.d);
+  tick=0;
+  $('qlist').innerHTML=Q.slice(cur,cur+5).map((x,k)=>`<div class="qi ${k?"":"now"}" data-i="${cur+k}"><div class="art" style="${art(x)}"></div><div><b>${x.t}</b><small>${x.p} · ${fmt(x.e-x.s)}</small></div>${k?"":'<span class="eq"><i></i><i></i><i></i></span>'}</div>`).join('');
+  document.querySelectorAll('.qi').forEach(e=>e.onclick=()=>go(+e.dataset.i));
+}
+const go=i=>{cur=(i+Q.length)%Q.length;layout()};
+$('prevA').onclick=$('pPrev').onclick=()=>go(cur-1);
+$('nextA').onclick=$('pNext').onclick=()=>go(cur+1);
+$('pPlay').onclick=()=>{playing=!playing;$('ppIcon').innerHTML=playing?'<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>':'<path d="M7 4.5v15l12.5-7.5z"/>'};
+$('qBtn').onclick=()=>$('queue').style.display=$('queue').style.display==='none'?'':'none';
+addEventListener('keydown',e=>{if(e.key==='ArrowRight')go(cur+1);if(e.key==='ArrowLeft')go(cur-1);if(e.code==='Space'){e.preventDefault();$('pPlay').click()}});
+setInterval(()=>{if(!playing)return;const q=Q[cur],len=q.e-q.s;tick+=.25;if(tick>=len){go(cur+1);return}
+  const t=q.s+tick;$('fill').style.width=t/q.d*100+"%";$('knob').style.left=t/q.d*100+"%";$('tNow').textContent=fmt(t)},250);
+layout();
+</script>
+</body>
+</html>

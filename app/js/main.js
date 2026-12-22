@@ -1,0 +1,944 @@
+import { db } from './store.js';
+import { Engine } from './engine.js';
+import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.js';
+import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer } from './sources.js';
+
+// ---------------------------------------------------------------- state
+const S = { songs: [], parts: [], mixes: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
+const remote = new Map();   // streamed songs seen in search results but not saved to the library
+const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
+const partById = id => S.parts.find(p => p.id === id);
+const mixById = id => S.mixes.find(m => m.id === id);
+
+// YouTube adapter: two players so one YouTube part can crossfade into another.
+// YouTube's terms require the video to stay visible while it plays, so they live in a small on-screen dock.
+const yt = {
+  players: [], busy: new Set(),
+  acquire() {
+    for (let i = 0; i < 2; i++) {
+      this.players[i] ??= new YouTubePlayer(document.getElementById('yt' + i));
+      const p = this.players[i];
+      if (!this.busy.has(p)) { this.busy.add(p); updateDock(); return p; }
+    }
+    return null;
+  },
+  release(p) { this.busy.delete(p); updateDock(); },
+};
+function updateDock() {
+  const dock = document.getElementById('ytdock');
+  dock.hidden = !yt.busy.size;
+  yt.players.forEach((p, i) => { document.getElementById('ytslot' + i).hidden = !yt.busy.has(p); });
+}
+const engine = new Engine({ getSong: songById, loadAudio, youtube: yt });
+engine.addEventListener('error', e => toast(e.detail));
+const $ = id => document.getElementById(id);
+const uid = () => Math.random().toString(36).slice(2, 10);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const fmt = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); };
+const fmt1 = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + (t % 60).toFixed(1).padStart(4, '0'); };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+let saveT;
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, settings: S.settings }), 150); };
+
+// ---------------------------------------------------------------- icons
+const I = {
+  play: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12.5-7.5z"/></svg>',
+  pause: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>',
+  scissors: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg>',
+  trash: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
+  x: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  plus: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
+  music: '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  shuffle: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>',
+  loop: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>',
+  spark: '✦',
+  left: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m15 18-6-6 6-6"/></svg>',
+  right: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m9 18 6-6-6-6"/></svg>',
+};
+
+// ---------------------------------------------------------------- art
+const coverURLs = new Map();
+function coverURL(s) {
+  if (!s?.cover) return null;
+  if (!coverURLs.has(s.id)) coverURLs.set(s.id, URL.createObjectURL(s.cover));
+  return coverURLs.get(s.id);
+}
+function artStyle(s) {
+  if (!s) return 'background:rgba(255,255,255,.08)';
+  const c = s.color || hashColor((s.title || '') + (s.artist || ''));
+  const grad = `radial-gradient(circle at 30% 25%, ${c}, transparent 58%), radial-gradient(circle at 85% 90%, ${c}, transparent 50%), linear-gradient(160deg, #15171c, #050505)`;
+  const u = coverURL(s) || s.artUrl;
+  // the gradient sits underneath, so a cover that fails to load still looks intentional
+  return u ? `background:url("${u}") center/cover, ${grad}` : `background:${grad}`;
+}
+function mixArt(mix) {
+  const ids = [...new Set(mix.parts.map(partById).filter(Boolean).map(p => p.songId))].map(songById).filter(Boolean);
+  if (ids.length >= 4) return `<div class="collage">${ids.slice(0, 4).map(s => `<div style='${artStyle(s)}'></div>`).join('')}</div>`;
+  return `<div style='width:100%;height:100%;${artStyle(ids[0])}'></div>`;
+}
+const songTitle = s => s?.title || 'Missing song';
+
+// ---------------------------------------------------------------- ui helpers
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove('show'), 2400);
+}
+function dialog({ title, text = '', value = null, ok = 'OK', danger = false }) {
+  return new Promise(res => {
+    const m = $('modal');
+    m.innerHTML = `<form class="dialog glass"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${value !== null ? `<input value="${esc(value)}" maxlength="80">` : ''}
+      <div class="btns"><button type="button" class="pill" data-x>Cancel</button><button class="pill solid ${danger ? 'danger' : ''}">${esc(ok)}</button></div></form>`;
+    m.hidden = false;
+    const f = m.querySelector('form'), inp = f.querySelector('input');
+    const close = v => { m.hidden = true; m.innerHTML = ''; res(v); };
+    f.onsubmit = e => { e.preventDefault(); close(inp ? inp.value.trim() || null : true); };
+    f.querySelector('[data-x]').onclick = () => close(null);
+    m.onclick = e => { if (e.target === m) close(null); };
+    f.onkeydown = e => { if (e.key === 'Escape') close(null); };
+    (inp || f.querySelector('.solid')).focus();
+    inp?.select();
+  });
+}
+
+// ---------------------------------------------------------------- library: adding songs
+async function addFiles(files) {
+  const audio = [...files].filter(f => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|wav|flac|ogg|opus|webm)$/i.test(f.name));
+  if (!audio.length) return toast('Those files are not audio');
+  let added = 0, failed = 0;
+  for (const [i, f] of audio.entries()) {
+    if (S.songs.some(s => s.name === f.name && s.size === f.size)) continue;
+    toast(`Adding ${i + 1} of ${audio.length}: ${f.name}`);
+    try {
+      const { buf, tags, peaks } = await analyze(f, engine.ctx);
+      const base = f.name.replace(/\.[^.]+$/, '');
+      const [fa, ft] = base.includes(' - ') ? base.split(' - ', 2) : [null, base];
+      const id = uid();
+      let color = hashColor(base);
+      if (tags.cover) try { color = await coverColor(tags.cover); } catch { tags.cover = null; }
+      const s = { id, name: f.name, size: f.size, blob: f, title: tags.title || ft.trim(), artist: tags.artist || fa?.trim() || 'Unknown artist',
+        album: tags.album || '', duration: buf.duration, cover: tags.cover || null, peaks, color, addedAt: Date.now() };
+      audioCache.setFull(id, buf);
+      s.provider = 'local';
+      await db.putSong(s);
+      S.songs.push(s);
+      added++;
+    } catch (e) { console.warn(e); failed++; }
+  }
+  toast(failed ? `Added ${plural(added, 'song')}. ${failed} could not be read.` : `Added ${plural(added, 'song')}`);
+  render();
+}
+$('fileIn').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+$('addMusic').onclick = () => $('fileIn').click();
+let dragDepth = 0;
+addEventListener('dragenter', e => { if (e.dataTransfer?.types.includes('Files')) { dragDepth++; document.body.classList.add('dragging'); } });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+addEventListener('drop', e => {
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
+  addFiles(e.dataTransfer.files);
+});
+
+async function removeSong(s) {
+  const used = S.parts.filter(p => p.songId === s.id).length;
+  const ok = await dialog({ title: `Remove "${s.title}"?`, text: used ? `Its ${plural(used, 'part')} will be removed from your mixes too.` : 'It will be removed from your library.', ok: 'Remove', danger: true });
+  if (!ok) return;
+  if (engine.queue.some(it => it.songId === s.id)) engine.stop();
+  await db.delSong(s.id);
+  S.songs = S.songs.filter(x => x !== s);
+  const gone = new Set(S.parts.filter(p => p.songId === s.id).map(p => p.id));
+  S.parts = S.parts.filter(p => !gone.has(p.id));
+  S.mixes.forEach(m => m.parts = m.parts.filter(id => !gone.has(id)));
+  audioCache.drop(s.id);
+  save(); render();
+}
+
+// ---------------------------------------------------------------- playing things
+const itemFromPart = p => ({ key: 'p' + p.id, partId: p.id, songId: p.songId, start: p.start, end: p.end, fadeIn: p.fadeIn, fadeOut: p.fadeOut, label: p.name });
+const itemFromSong = s => ({ key: 's' + s.id, songId: s.id, start: 0, end: s.duration || 0, fadeIn: 0, fadeOut: 0, label: null });
+function shuffled(arr, keepFirst) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; }
+  if (keepFirst != null) { const k = a.indexOf(keepFirst); [a[0], a[k]] = [a[k], a[0]]; }
+  return a;
+}
+function playItems(items, startIdx, name, shuffle = S.settings.shuffle) {
+  if (!items.length) return toast('Nothing to play yet');
+  let list = items, pos = startIdx ?? 0;
+  if (shuffle) { list = shuffled(items, startIdx != null ? items[startIdx] : null); pos = 0; }
+  S.queueName = name;
+  engine.setQueue(list, pos);
+}
+function playMix(mix, idx, shuffle) {
+  const parts = mix.parts.map(partById).filter(p => p && songById(p.songId));
+  playItems(parts.map(itemFromPart), idx, mix.name, shuffle);
+}
+function playSongs(songs, idx, name = 'Library') { playItems(songs.map(itemFromSong), idx, name); }
+
+// ---------------------------------------------------------------- router
+let route = { name: 'home' };
+function parseRoute() {
+  const [name = 'home', rawId] = location.hash.replace(/^#\/?/, '').split('/');
+  const id = rawId && decodeURIComponent(rawId);
+  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist'].includes(name) ? name : 'home', id };
+}
+addEventListener('hashchange', () => { route = parseRoute(); leaveStudio(); render(true); });
+
+function render(animate) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
+  const v = $('view');
+  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist };
+  if (route.name !== 'now') nowState.flow = null;
+  views[route.name](v);
+  if (animate) { v.firstElementChild?.classList.add('view-enter'); v.scrollTop = 0; }
+  updatePlayer();
+}
+const go = h => { if (location.hash === h) render(); else location.hash = h; };
+
+// ---------------------------------------------------------------- HOME
+function greeting() { const h = new Date().getHours(); return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; }
+function emptyLibrary() {
+  return `<div class="empty glass"><div class="big-ico">${I.music}</div><h2>Bring your music</h2>
+    <p>Drop MP3, M4A, FLAC or WAV files anywhere on this page (they stay on this computer), or search Audius and paste YouTube links in the search bar. Then clip the parts you love in Parts Studio.</p>
+    <div class="acts" style="justify-content:center"><button class="pill solid" data-act="add">Add music files</button><a class="pill" href="#/search">Search Audius</a></div></div>`;
+}
+function renderHome(v) {
+  const mixes = S.mixes;
+  const hero = mixes.find(m => m.parts.length) || null;
+  const recent = [...S.songs].sort((a, b) => b.addedAt - a.addedAt).slice(0, 12);
+  v.innerHTML = `<div class="page"><h1>${greeting()}</h1>
+    ${!S.songs.length ? emptyLibrary() : `
+    ${mixes.length ? `<div class="quick">${mixes.slice(0, 8).map(m => `<div class="q" data-mix="${m.id}"><div class="art">${mixArt(m)}</div><span class="n">${esc(m.name)}</span><button class="playbtn" data-play-mix="${m.id}" title="Play">${I.play}</button></div>`).join('')}</div>` : ''}
+    ${hero ? heroMix(hero) : `<section class="hero glass"><div><div class="eyebrow">Only the good bits</div><h2>Make your first part mix</h2>
+      <p>Pick a song, drag over the part you love, and save it to a mix. Encore plays just those parts, crossfaded like a DJ set.</p>
+      <div class="acts"><a class="pill solid" href="#/studio">Open Parts Studio</a></div></div><div></div></section>`}
+    <div class="shelf-h"><h3>Your part mixes</h3></div>
+    <div class="shelf">${mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${plural(m.parts.length, 'PART').toUpperCase()}</span><button class="playbtn" data-play-mix="${m.id}">${I.play}</button></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}
+      <div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>
+    ${libraryArtists().length ? `<div class="shelf-h"><h3>Your artists</h3></div>${artistCards(libraryArtists().slice(0, 6))}` : ''}
+    <div class="shelf-h"><h3>Recently added</h3><a href="#/library">Show all</a></div>
+    <div class="shelf">${recent.map((s, i) => `<div class="card" data-play-recent="${i}"><div class="cover" style='${artStyle(s)}'><button class="playbtn">${I.play}</button></div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div>`).join('')}</div>`}
+  </div>`;
+  v.onclick = async e => {
+    const t = e.target.closest('[data-play-mix],[data-mix],[data-act],[data-play-recent],[data-hero-part]');
+    if (!t) return;
+    if (t.dataset.playMix) { e.stopPropagation(); playMix(mixById(t.dataset.playMix)); go('#/now'); }
+    else if (t.dataset.mix) go('#/mix/' + t.dataset.mix);
+    else if (t.dataset.playRecent) playSongs(recent, +t.dataset.playRecent, 'Recently added');
+    else if (t.dataset.heroPart) { playMix(hero, +t.dataset.heroPart, false); go('#/now'); }
+    else if (t.dataset.act === 'add') $('fileIn').click();
+    else if (t.dataset.act === 'newmix') { const m = await newMix(); if (m) go('#/mix/' + m.id); }
+    else if (t.dataset.act === 'shuffle-hero') { playMix(hero, null, true); go('#/now'); }
+  };
+}
+function mixLength(m) {
+  const ps = m.parts.map(partById).filter(Boolean);
+  const sec = ps.reduce((a, p) => a + p.end - p.start, 0);
+  return `${plural(ps.length, 'part')} · ${Math.max(1, Math.round(sec / 60))} min`;
+}
+function heroMix(m) {
+  const ps = m.parts.map(partById).filter(Boolean);
+  const songs = new Set(ps.map(p => p.songId)).size;
+  return `<section class="hero glass"><div><div class="eyebrow">Only the good bits</div><h2>${esc(m.name)}</h2>
+    <p>${plural(ps.length, 'part')} from ${plural(songs, 'song')}. Only the parts you love, crossfaded together.</p>
+    <div class="acts"><button class="playbtn" data-play-mix="${m.id}" title="Play">${I.play}</button>
+      <a class="pill" href="#/studio">✂ Clip a new part</a><button class="pill" data-act="shuffle-hero">Shuffle</button></div></div>
+    <div class="mini-parts">${ps.slice(0, 4).map((p, i) => { const s = songById(p.songId); return `<div class="mp" data-hero-part="${i}"><div class="art" style='${artStyle(s)}'></div><div><b>${esc(p.name)}</b><small>${esc(songTitle(s))}</small></div><time>${fmt(p.end - p.start)}</time></div>`; }).join('')}</div></section>`;
+}
+async function newMix() {
+  const name = await dialog({ title: 'New part mix', value: 'My mix ' + (S.mixes.length + 1), ok: 'Create' });
+  if (!name) return null;
+  const m = { id: uid(), name, parts: [] };
+  S.mixes.push(m); save();
+  return m;
+}
+
+// ---------------------------------------------------------------- LIBRARY
+let libTab = 'songs';
+function renderLibrary(v) {
+  const q = $('q').value.trim().toLowerCase();
+  const match = s => !q || [s.title, s.artist, s.album].some(x => x?.toLowerCase().includes(q));
+  const songs = [...S.songs].sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)).filter(match);
+  const parts = S.parts.filter(p => { const s = songById(p.songId); return !q || p.name.toLowerCase().includes(q) || (s && match(s)); });
+  const nowKey = engine.now()?.it.key;
+  v.innerHTML = `<div class="page">
+    <div class="lib-head"><h1>${q ? `Results for “${esc($('q').value.trim())}”` : 'Library'}</h1><button class="pill" data-act="newmix">${'＋'} New mix</button><button class="pill solid" data-act="add">Add music</button></div>
+    ${!S.songs.length ? emptyLibrary() : `
+    <div class="seg-tabs"><button data-tab="songs" class="${libTab === 'songs' ? 'on' : ''}">Songs · ${songs.length}</button><button data-tab="parts" class="${libTab === 'parts' ? 'on' : ''}">Parts · ${parts.length}</button><button data-tab="mixes" class="${libTab === 'mixes' ? 'on' : ''}">Mixes · ${S.mixes.length}</button></div>
+    ${libTab === 'songs' ? `<div class="rows glass">
+      <div class="r head"><span class="idx">#</span><span></span><span>Title</span><span class="hide-sm">Album</span><span class="hide-sm">Parts</span><span>Time</span><span></span></div>
+      ${songs.map((s, i) => { const n = S.parts.filter(p => p.songId === s.id).length; return `<div class="r ${nowKey === 's' + s.id ? 'playing' : ''}" data-i="${i}">
+        <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div>
+        <span class="muted hide-sm">${sourceBadge(s) || esc(s.album)}</span><span class="hide-sm">${n ? `<span class="chip-n">✂ ${n}</span>` : ''}</span><span class="num">${fmt(s.duration)}</span>
+        <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button><button class="ico" data-a="del" title="Remove">${I.trash}</button></span></div>`; }).join('') || '<div class="muted-note">No songs match.</div>'}
+    </div>` : libTab === 'parts' ? partRows(parts, 'lib') : `<div class="shelf">${S.mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${m.parts.length}</span></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}<div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>`}`}
+  </div>`;
+  v.onclick = async e => {
+    const tab = e.target.closest('[data-tab]');
+    if (tab) { libTab = tab.dataset.tab; return render(); }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'add') return $('fileIn').click();
+    if (act === 'newmix') { const m = await newMix(); if (m) go('#/mix/' + m.id); return; }
+    const mix = e.target.closest('[data-mix]');
+    if (mix) return go('#/mix/' + mix.dataset.mix);
+    const row = e.target.closest('.r[data-i]');
+    if (!row) return;
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (libTab === 'songs') {
+      const s = songs[+row.dataset.i];
+      if (a === 'clip') go('#/studio/' + s.id);
+      else if (a === 'del') removeSong(s);
+      else if (a === 'play') playSongs(songs, +row.dataset.i);
+    } else partRowAction(parts, +row.dataset.i, a, null);
+  };
+  v.ondblclick = e => {
+    const row = e.target.closest('.r[data-i]');
+    if (!row || e.target.closest('button')) return;
+    if (libTab === 'songs') playSongs(songs, +row.dataset.i);
+    else playItems(parts.map(itemFromPart), +row.dataset.i, 'All parts');
+  };
+}
+function partRows(parts, ctx) {
+  const nowKey = engine.now()?.it.key;
+  return `<div class="rows glass">
+    <div class="r head"><span class="idx">#</span><span></span><span>Part</span><span class="hide-sm">Where in the song</span><span class="hide-sm">From – to</span><span>Length</span><span></span></div>
+    ${parts.map((p, i) => { const s = songById(p.songId); return `<div class="r ${nowKey === 'p' + p.id ? 'playing' : ''}" data-i="${i}" ${ctx === 'mix' ? 'draggable="true"' : ''}>
+      <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(p.name)}</b><small>${esc(songTitle(s))} · ${esc(s?.artist || '')}</small></div>
+      <span class="hide-sm"><div class="rangebar"><i style="left:${s ? p.start / s.duration * 100 : 0}%;width:${s ? (p.end - p.start) / s.duration * 100 : 0}%"></i></div></span>
+      <span class="num hide-sm">${fmt(p.start)} – ${fmt(p.end)}</span><span class="num">${fmt(p.end - p.start)}</span>
+      <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play from here">${I.play}</button><button class="ico" data-a="edit" title="Edit in Parts Studio">${I.scissors}</button>
+      <button class="ico" data-a="del" title="${ctx === 'mix' ? 'Remove from this mix' : 'Delete part'}">${ctx === 'mix' ? I.x : I.trash}</button></span></div>`; }).join('') || `<div class="muted-note">${ctx === 'mix' ? 'This mix is empty. Open Parts Studio, clip a part and add it here.' : 'No parts yet. Clip one in Parts Studio.'}</div>`}
+  </div>`;
+}
+async function partRowAction(parts, i, a, mix) {
+  const p = parts[i];
+  if (!p) return;
+  if (a === 'play') { if (mix) playMix(mix, i, false); else playItems(parts.map(itemFromPart), i, 'All parts', false); }
+  else if (a === 'edit') go(`#/studio/${p.songId}/${p.id}`);
+  else if (a === 'del') {
+    if (mix) { mix.parts.splice(i, 1); save(); render(); toast(`Removed from ${mix.name}`); }
+    else if (await dialog({ title: `Delete "${p.name}"?`, text: 'It will be removed from every mix.', ok: 'Delete', danger: true })) {
+      S.parts = S.parts.filter(x => x !== p);
+      S.mixes.forEach(m => m.parts = m.parts.filter(id => id !== p.id));
+      save(); render();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- MIX page
+function renderMix(v) {
+  const m = mixById(route.id);
+  if (!m) return go('#/home');
+  const parts = m.parts.map(partById).filter(Boolean);
+  v.innerHTML = `<div class="page">
+    <div class="mixhead"><div class="cover">${mixArt(m)}</div><div>
+      <div class="eyebrow">Part mix</div><h1 data-act="rename" title="Click to rename">${esc(m.name)}</h1><p>${mixLength(m)}</p>
+      <div class="acts"><button class="playbtn" data-act="play" title="Play">${I.play}</button><button class="pill" data-act="shuffle">${I.shuffle.replace('<svg', '<svg style="display:inline;vertical-align:-3px;margin-right:6px"')}Shuffle</button>
+      <a class="pill" href="#/studio">✂ Add a part</a><button class="pill danger" data-act="delete">Delete mix</button></div></div></div>
+    ${partRows(parts, 'mix')}
+    ${parts.length > 1 ? '<div class="muted-note" style="margin-top:8px">Drag rows to change the order.</div>' : ''}
+  </div>`;
+  v.onclick = async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'play') { playMix(m, 0, false); go('#/now'); }
+    else if (act === 'shuffle') { playMix(m, null, true); go('#/now'); }
+    else if (act === 'rename') { const n = await dialog({ title: 'Rename mix', value: m.name, ok: 'Save' }); if (n) { m.name = n; save(); render(); } }
+    else if (act === 'delete') { if (await dialog({ title: `Delete "${m.name}"?`, text: 'Your songs and parts stay in your library.', ok: 'Delete', danger: true })) { S.mixes = S.mixes.filter(x => x !== m); save(); go('#/home'); } }
+    const row = e.target.closest('.r[data-i]');
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (row && a) partRowAction(parts, +row.dataset.i, a, m);
+  };
+  v.ondblclick = e => { const row = e.target.closest('.r[data-i]'); if (row && !e.target.closest('button')) { playMix(m, +row.dataset.i, false); } };
+  let from = -1;
+  v.ondragstart = e => { const r = e.target.closest('.r[data-i]'); if (r) { from = +r.dataset.i; e.dataTransfer.effectAllowed = 'move'; } };
+  v.ondragover = e => { const r = e.target.closest('.r[data-i]'); if (r && from >= 0) { e.preventDefault(); v.querySelectorAll('.drag-over').forEach(x => x.classList.remove('drag-over')); r.classList.add('drag-over'); } };
+  v.ondrop = e => {
+    const r = e.target.closest('.r[data-i]');
+    if (!r || from < 0) return;
+    e.preventDefault();
+    const to = +r.dataset.i, [id] = m.parts.splice(from, 1);
+    m.parts.splice(to, 0, id); from = -1; save(); render();
+  };
+  v.ondragend = () => { from = -1; v.querySelectorAll('.drag-over').forEach(x => x.classList.remove('drag-over')); };
+}
+
+// ---------------------------------------------------------------- NOW PLAYING (coverflow)
+const nowState = { flow: null, queue: null };
+function renderNow(v) {
+  if (!engine.queue.length) {
+    v.innerHTML = `<div class="page"><div class="empty glass"><div class="big-ico">${I.play}</div><h2>Nothing is playing</h2>
+      <p>Play a part mix or any song, and it will line up here: what you've played on the left, what's next on the right.</p>
+      <a class="pill solid" href="#/home">Go to Home</a></div></div>`;
+    nowState.flow = null;
+    return;
+  }
+  v.innerHTML = `<div class="stage" id="stage"><div class="np-label">${esc(S.queueName)}</div><div class="flow" id="flow"></div>
+    <button class="arrow l glass" data-a="prev" title="Previous">${I.left}</button><button class="arrow r glass" data-a="next" title="Next">${I.right}</button></div>`;
+  nowState.flow = $('flow');
+  nowState.queue = null;
+  v.onclick = e => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'prev') engine.prev();
+    if (a === 'next') engine.next();
+    const c = e.target.closest('.fc');
+    if (c) { const i = +c.dataset.i; if (i === engine.now()?.pos) engine.toggle(); else engine.start(i); }
+  };
+  layoutFlow();
+}
+function layoutFlow() {
+  const flow = nowState.flow;
+  if (!flow) return;
+  const q = engine.queue, cur = engine.now()?.pos ?? 0;
+  if (nowState.queue !== q) {
+    nowState.queue = q;
+    flow.innerHTML = q.map((it, i) => {
+      const s = songById(it.songId), word = (s?.title || '').split(/\s+/).sort((a, b) => b.length - a.length)[0] || '';
+      return `<div class="fc" data-i="${i}"><div class="bg" style='${artStyle(s)}'></div>${s?.cover || s?.artUrl ? '' : `<div class="word" style="font-size:${Math.min(86, 480 / Math.max(3, word.length))}px">${esc(word)}</div>`}<div class="shade"></div><span class="pos"></span>
+        <div class="meta">${it.label ? `<span class="part">✂ ${esc(it.label)} · ${fmt(it.start)}–${fmt(it.end)}</span>` : ''}<b>${esc(songTitle(s))}</b><span>${esc(s?.artist || '')}</span></div></div>`;
+    }).join('');
+  }
+  const w = flow.clientWidth;
+  [...flow.children].forEach((c, i) => {
+    const o = i - cur, ab = Math.abs(o);
+    if (ab > 5) { c.style.opacity = 0; c.style.pointerEvents = 'none'; c.style.transform = `translateX(${Math.sign(o) * w * 4}px) translateZ(-900px)`; return; }
+    const x = o * w * 0.66 + (o ? Math.sign(o) * w * 0.24 : 0), z = -ab * 170, ry = o ? -Math.sign(o) * 32 : 0, sc = o ? 0.86 : 1;
+    c.style.transform = `translateX(${x}px) translateZ(${z}px) rotateY(${ry}deg) scale(${sc})`;
+    c.style.zIndex = 20 - ab;
+    c.style.opacity = ab > 3 ? 0 : 1;
+    c.style.pointerEvents = ab > 3 ? 'none' : '';
+    c.style.filter = o ? `brightness(${0.75 - ab * 0.1})` : 'none';
+    c.classList.toggle('current', !o);
+    c.querySelector('.pos').textContent = !o ? (engine.playing ? 'NOW' : 'PAUSED') : o > 0 ? (o === 1 ? 'NEXT' : '+' + o) : 'PLAYED';
+  });
+}
+
+
+// ---------------------------------------------------------------- streamed songs -> library
+async function addToLibrary(song, quiet) {
+  const have = S.songs.find(x => x.id === song.id);
+  if (have) return have;
+  const s = { ...song, addedAt: Date.now(), color: song.color || hashColor(song.title + song.artist) };
+  if (s.artUrl) try { s.color = await coverColor(await (await fetch(s.artUrl)).blob()); } catch { /* art not readable cross-site */ }
+  remote.delete(s.id);
+  S.songs.push(s);
+  await db.putSong(s);
+  if (!quiet) toast(`Saved "${s.title}" to your library`);
+  return s;
+}
+const keep = song => { if (!S.songs.some(x => x.id === song.id)) remote.set(song.id, song); return song; };
+
+// Cards for streamed results (Audius tracks, YouTube videos). data-r indexes `list`.
+function streamCards(list) {
+  return `<div class="shelf">${list.map((t, i) => { const saved = S.songs.some(x => x.id === t.id); return `<div class="card" data-r="${i}">
+    <div class="cover" style='${artStyle(t)}'><span class="tag">${t.provider === 'youtube' ? 'YOUTUBE' : 'AUDIUS'}</span><button class="playbtn" data-ra="play" title="Play">${I.play}</button></div>
+    <b title="${esc(t.title)}">${esc(t.title)}</b><small>${artistLinks(t.artist)}${t.duration ? ' · ' + fmt(t.duration) : ''}${t.plays > 999 ? ' · ' + Intl.NumberFormat('en', { notation: 'compact' }).format(t.plays) + ' plays' : ''}</small>
+    <div class="card-acts"><button class="mini-pill" data-ra="clip">✂ Clip</button><button class="mini-pill" data-ra="save" ${saved ? 'disabled' : ''}>${saved ? '✓ Saved' : '＋ Save'}</button><a class="mini-pill" href="${esc(t.link)}" target="_blank" rel="noopener" title="Open on ${t.provider === 'youtube' ? 'YouTube' : 'Audius'}">↗</a></div></div>`; }).join('')}</div>`;
+}
+async function streamAction(t, a) {
+  if (!t || !a) return;
+  if (a === 'play') { keep(t); playItems([itemFromSong(t)], 0, t.provider === 'youtube' ? 'YouTube' : 'Audius', false); }
+  else if (a === 'save') { await addToLibrary(t); render(); }
+  else if (a === 'clip') { const s = await addToLibrary(t, true); go('#/studio/' + encodeURIComponent(s.id)); }
+}
+
+// ---------------------------------------------------------------- SEARCH
+const searchCache = new Map();
+function cached(key, fn) {
+  if (!searchCache.has(key)) { const p = fn(); searchCache.set(key, p); p.catch(() => searchCache.delete(key)); }
+  return searchCache.get(key);
+}
+function libraryArtists() {
+  const m = new Map();
+  for (const s of S.songs) for (const n of splitArtists(s.artist)) {
+    const k = n.toLowerCase();
+    if (!m.has(k)) m.set(k, { name: n, songs: [], parts: 0 });
+    const e = m.get(k);
+    e.songs.push(s);
+    e.parts += S.parts.filter(p => p.songId === s.id).length;
+  }
+  return [...m.values()].sort((a, b) => b.parts - a.parts || b.songs.length - a.songs.length);
+}
+const artistCards = list => `<div class="shelf">${list.map(a => `<a class="card" href="#/artist/${encodeURIComponent(a.name)}"><div class="cover round" style='${artStyle(a.songs[0])}'></div><b>${esc(a.name)}</b><small>${plural(a.songs.length, 'song')}${a.parts ? ' · ' + plural(a.parts, 'part') : ''}</small></a>`).join('')}</div>`;
+
+function renderSearch(v) {
+  const raw = $('q').value.trim(), ql = raw.toLowerCase(), ytId = parseYouTube(raw);
+  const match = s => [s.title, s.artist, s.album].some(x => x?.toLowerCase().includes(ql));
+  const songs = ql ? S.songs.filter(match) : [];
+  const parts = ql ? S.parts.filter(p => p.name.toLowerCase().includes(ql) || match(songById(p.songId) || {})) : [];
+  const artists = ql ? libraryArtists().filter(a => a.name.toLowerCase().includes(ql)) : [];
+  let remoteList = [];
+  v.innerHTML = `<div class="page">
+    <h1>${ytId ? 'YouTube link' : raw ? `Results for “${esc(raw)}”` : 'Search'}</h1>
+    ${!raw ? `<div class="paste glass"><b>Clip from YouTube</b><span>Paste a YouTube link in the search bar to play or clip any video.</span></div>` : ''}
+    ${ytId ? '<div id="ytRes"><div class="muted-note">Looking up the video…</div></div>' : ''}
+    ${artists.length ? `<div class="shelf-h"><h3>Artists</h3></div>${artistCards(artists.slice(0, 6))}` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, 8).map((s, i) => `<div class="r" data-ls="${i}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play">${I.play}</button><button class="ico" data-a="clip">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    ${parts.length ? `<div class="shelf-h"><h3>Your parts</h3></div>${partRows(parts.slice(0, 8), 'lib')}<div style="height:30px"></div>` : ''}
+    ${ytId ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes"><div class="muted-note">Loading from Audius…</div></div>`}
+  </div>`;
+  const token = renderSearch.token = {};
+  if (ytId) cached('yt:' + ytId, () => youtubeInfo(ytId)).then(t => {
+    if (renderSearch.token !== token) return;
+    remoteList = [S.songs.find(x => x.id === t.id) || t];
+    $('ytRes').innerHTML = streamCards(remoteList);
+  });
+  else cached('au:' + ql, () => ql ? audius.search(raw) : audius.trending()).then(list => {
+    if (renderSearch.token !== token || !$('auRes')) return;
+    remoteList = list;
+    $('auRes').innerHTML = list.length ? streamCards(list) : '<div class="muted-note">Nothing on Audius for that. Mainstream releases are rarely there; paste a YouTube link instead.</div>';
+  }).catch(e => { if ($('auRes')) $('auRes').innerHTML = `<div class="muted-note">Could not reach Audius: ${esc(e.message)}</div>`; });
+  v.onclick = e => {
+    const card = e.target.closest('[data-r]');
+    if (card) { const a = e.target.closest('[data-ra]')?.dataset.ra; if (a) { e.preventDefault(); streamAction(remoteList[+card.dataset.r], a); } return; }
+    const lr = e.target.closest('[data-ls]');
+    if (lr) { const a = e.target.closest('[data-a]')?.dataset.a, i = +lr.dataset.ls; if (a === 'play') playSongs(songs, i, 'Search'); if (a === 'clip') go('#/studio/' + encodeURIComponent(songs[i].id)); return; }
+    const pr = e.target.closest('.r[data-i]');
+    if (pr) partRowAction(parts, +pr.dataset.i, e.target.closest('[data-a]')?.dataset.a, null);
+  };
+}
+
+// ---------------------------------------------------------------- ARTIST
+function renderArtist(v) {
+  const name = route.id || '', nl = name.toLowerCase();
+  const isTheirs = s => splitArtists(s.artist).some(n => n.toLowerCase() === nl);
+  const songs = S.songs.filter(isTheirs);
+  const parts = S.parts.filter(p => { const s = songById(p.songId); return s && isTheirs(s); });
+  let remoteList = [];
+  v.innerHTML = `<div class="page">
+    <div class="mixhead"><div class="cover round" style='${artStyle(songs[0])}'></div><div>
+      <div class="eyebrow">Artist</div><h1>${esc(name)}</h1><p>${plural(songs.length, 'song')} in your library · ${plural(parts.length, 'part')}</p>
+      <div class="acts">${parts.length ? `<button class="playbtn" data-act="parts" title="Play their parts">${I.play}</button>` : ''}
+        ${songs.length ? `<button class="pill" data-act="songs">Play all songs</button>` : ''}
+        <a class="pill" href="https://www.youtube.com/results?search_query=${encodeURIComponent(name)}" target="_blank" rel="noopener">Find on YouTube ↗</a></div></div></div>
+    ${parts.length ? `<div class="shelf-h"><h3>Your favourite parts</h3></div>${partRows(parts, 'lib')}<div style="height:30px"></div>` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.map((s, i) => `<div class="r" data-ls="${i}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${esc(s.album || '')}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play">${I.play}</button><button class="ico" data-a="clip">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    <div class="shelf-h" id="auHead"><h3>On Audius</h3></div><div id="auRes"><div class="muted-note">Looking for ${esc(name)} on Audius…</div></div>
+    <div class="paste glass"><b>Their famous songs on YouTube?</b><span>Mainstream releases are mostly on YouTube, not Audius. Open “Find on YouTube”, copy a song's link and paste it in the search bar. It will show up here once you save or clip it.</span></div>
+  </div>`;
+  const token = renderArtist.token = {};
+  cached('artist:' + nl, async () => ({ profile: await audius.artist(name), related: await audius.search(name) })).then(({ profile, related }) => {
+    if (renderArtist.token !== token || !$('auRes')) return;
+    if (profile?.tracks.length) {
+      remoteList = profile.tracks;
+      if (!songs.length && profile.photo) v.querySelector('.mixhead .cover').style.cssText = `background:url("${profile.photo}") center/cover, rgba(255,255,255,.08)`;
+      v.querySelector('#auHead').innerHTML = `<h3>Most played on Audius</h3><a href="${esc(profile.link)}" target="_blank" rel="noopener">${profile.followers.toLocaleString()} followers · open profile ↗</a>`;
+      $('auRes').innerHTML = streamCards(remoteList);
+      return;
+    }
+    remoteList = related;
+    $('auRes').innerHTML = related.length ? `<div class="muted-note" style="margin-bottom:8px">${esc(name)} doesn't have an Audius profile. Related tracks:</div>` + streamCards(related)
+      : `<div class="muted-note">${esc(name)} isn't on Audius.</div>`;
+  }).catch(e => { if ($('auRes')) $('auRes').innerHTML = `<div class="muted-note">Could not reach Audius: ${esc(e.message)}</div>`; });
+  v.onclick = e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'parts') { playItems(parts.map(itemFromPart), 0, name, false); go('#/now'); return; }
+    if (act === 'songs') { playSongs(songs, 0, name); return; }
+    const card = e.target.closest('[data-r]');
+    if (card) { const a = e.target.closest('[data-ra]')?.dataset.ra; if (a) { e.preventDefault(); streamAction(remoteList[+card.dataset.r], a); } return; }
+    const lr = e.target.closest('[data-ls]');
+    if (lr) { const a = e.target.closest('[data-a]')?.dataset.a, i = +lr.dataset.ls; if (a === 'play') playSongs(songs, i, name); if (a === 'clip') go('#/studio/' + encodeURIComponent(songs[i].id)); return; }
+    const pr = e.target.closest('.r[data-i]');
+    if (pr) partRowAction(parts, +pr.dataset.i, e.target.closest('[data-a]')?.dataset.a, null);
+  };
+}
+
+// ---------------------------------------------------------------- PARTS STUDIO
+const st = { songId: null, a: 0, b: 30, partId: null, name: '', fadeIn: 0.8, fadeOut: 1.5, mixIds: new Set(), zoom: 1, ph: null, loop: true, sug: null, filter: '' };
+function leaveStudio() { engine.stopPreview(); st.pvr?.stop(); st.pvr = null; clearInterval(st.ytIv); st.ytp = null; }
+// Defaults for a new part: the suggested best part, or a 30 s window when there is no waveform (YouTube).
+function defaultRange(s) {
+  if (st.sug) return { a: st.sug.start, b: st.sug.end };
+  const d = s.duration || 60, a = Math.min(30, d * 0.3);
+  return { a, b: Math.min(d, a + 30) };
+}
+function loadStudio(songId, partId) {
+  const s = songById(songId);
+  if (!s) return;
+  const p = partId ? partById(partId) : null;
+  st.songId = s.id; st.partId = p?.id || null; st.sug = s.peaks ? bestPart(s.peaks, s.duration) : null;
+  if (p) Object.assign(st, { a: p.start, b: p.end, name: p.name, fadeIn: p.fadeIn, fadeOut: p.fadeOut });
+  else { const r = defaultRange(s); Object.assign(st, { a: r.a, b: r.b, name: '', fadeIn: 0.8, fadeOut: 1.5 }); }
+  st.mixIds = new Set(p ? S.mixes.filter(m => m.parts.includes(p.id)).map(m => m.id) : (S.mixes[0] ? [S.mixes[0].id] : []));
+  st.ph = st.a; st.zoom = 1;
+}
+
+const FLAT = new Float32Array(300).fill(0.35);
+const sourceBadge = s => s?.provider === 'audius' ? `<a class="src au" href="${esc(s.link)}" target="_blank" rel="noopener">Audius ↗</a>`
+  : s?.provider === 'youtube' ? `<a class="src yt" href="${esc(s.link)}" target="_blank" rel="noopener">YouTube ↗</a>` : '';
+// "A, B & C feat. D" -> ["A", "B", "C", "D"]
+const splitArtists = a => String(a || '').split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\/)\s*/i).map(x => x.trim()).filter(Boolean);
+const artistLinks = a => splitArtists(a).map(n => `<a class="artist-link" href="#/artist/${encodeURIComponent(n)}">${esc(n)}</a>`).join(', ') || esc(a);
+
+function ytPreviewer(s) {
+  st.ytp = new YouTubePlayer($('ytStudio'));
+  let on = false, to = 0, onEnd = null;
+  clearInterval(st.ytIv);
+  st.ytIv = setInterval(() => {
+    if (!on || !st.ytp) return;
+    st.ytp.setVolume(engine.volume);
+    if (st.ytp.time() >= to - 0.05) { on = false; st.ytp.pause(); onEnd?.(); }
+  }, 50);
+  return {
+    play(from, end, cb) { if (engine.playing) engine.pause(); on = true; to = end; onEnd = cb; return st.ytp.play(from); },
+    stop() { on = false; st.ytp?.pause(); },
+    time: () => (on ? st.ytp?.time() : null) ?? null,
+    active: () => on,
+  };
+}
+
+// Audius tracks are downloaded once in full to draw the waveform; after that, parts only fetch their slice.
+async function studioDownload(v, s) {
+  v.innerHTML = `<div class="page"><div class="empty glass"><div class="big-ico" style='${artStyle(s)};background-size:cover'></div>
+    <h2>${esc(s.title)}</h2><p>Downloading the track from Audius to draw its waveform (${fmt(s.duration)}${s.duration > 900 ? ', a long one, so this takes a while' : ''}).</p>
+    <div class="progress"><i id="dlBar"></i></div><p class="muted-note" id="dlTxt">Starting…</p></div></div>`;
+  try {
+    const { buf } = await loadAudio(engine.ctx, s, 0, s.duration, (f, bytes) => {
+      const bar = $('dlBar'); if (!bar) return;
+      bar.style.width = (f * 100).toFixed(1) + '%';
+      $('dlTxt').textContent = `${(bytes / 1048576).toFixed(1)} MB${f ? ` · ${Math.round(f * 100)}%` : ''}`;
+    });
+    s.peaks = computePeaks(buf, 1200);
+    s.duration = buf.duration;
+    if (S.songs.includes(s)) await db.putSong(s);
+    if (route.name === 'studio' && st.songId === s.id) { loadStudio(s.id, st.partId); render(); }
+  } catch (e) {
+    if ($('dlTxt')) $('dlTxt').textContent = 'Download failed: ' + e.message;
+  }
+}
+
+function renderStudio(v) {
+  if (!S.songs.length) { v.innerHTML = `<div class="page">${emptyLibrary()}</div>`; bindEmpty(v); return; }
+  const want = route.id && songById(route.id) ? route.id : st.songId && songById(st.songId) ? st.songId : S.songs[0].id;
+  const wantPart = location.hash.split('/')[3] || null;
+  if (want !== st.songId || (wantPart && wantPart !== st.partId)) loadStudio(want, wantPart);
+  const s = songById(st.songId);
+  if (s.provider === 'audius' && !s.peaks) return studioDownload(v, s);
+  const isYT = s.provider === 'youtube';
+  v.innerHTML = `<div class="studio">
+    <section class="panel glass">
+      <div class="s-head">${isYT ? '<div class="ytstudio"><div id="ytStudio"></div></div>' : `<div class="art" style='${artStyle(s)}'></div>`}<div><h1>${esc(s.title)}</h1><p>${artistLinks(s.artist)} · ${s.duration ? fmt(s.duration) : 'loading length…'} ${sourceBadge(s)}</p></div><div class="sp"></div>
+        ${s.peaks ? '<button class="pill" id="sBest" title="Select the loudest stretch">✦ Find the best part</button>' : ''}</div>
+      <div class="editor"><div class="ruler" id="ruler"></div>
+        <div class="wave ${s.peaks ? '' : 'nopeaks'}" id="wave"><canvas id="cv"></canvas>${s.peaks ? '' : '<div class="wave-note">YouTube does not give access to the audio, so there is no waveform. Play the video and use I / O to mark the part.</div>'}<div class="sug" id="sug" title="Use this suggestion"></div><div class="sugl" id="sugl">✦ Likely chorus</div>
+          <div class="sel" id="sel"><span class="flag a" id="fa"></span><span class="flag b" id="fb"></span><span class="hd a" data-h="a"></span><span class="hd b" data-h="b"></span></div>
+          <div class="playhead" id="ph"></div></div>
+        <div class="mapbar" id="map"></div></div>
+      <div class="tools">
+        <button class="playbtn" id="sPlay" title="Preview (Space)">${I.play}</button>
+        <button class="sq ${st.loop ? 'on' : ''}" id="sLoop" title="Loop the part while previewing">${I.loop}</button>
+        <span class="len"><b id="len"></b>part length</span>
+        <div class="zoom">Zoom <input type="range" min="1" max="8" step="0.1" value="${st.zoom}" id="sZoom"></div>
+      </div>
+      <div class="form">
+        <div class="field"><label for="sName">Name this part</label><input id="sName" placeholder="Chorus, the drop, guitar solo…" value="${esc(st.name)}" maxlength="60"></div>
+        <div class="field"><label>Fade in</label><div class="fade"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20 21 4v16z"/></svg><input type="range" min="0" max="5" step="0.1" value="${st.fadeIn}" id="sFi"><span id="sFiV"></span></div></div>
+        <div class="field"><label>Fade out</label><div class="fade"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4v16h18z"/></svg><input type="range" min="0" max="5" step="0.1" value="${st.fadeOut}" id="sFo"><span id="sFoV"></span></div></div>
+      </div>
+      <div class="chips" id="sMixes"></div>
+      <div class="save">${st.partId ? `<button class="pill danger" id="sDel">Delete part</button>` : ''}<span class="sp"></span>
+        ${st.partId ? `<button class="pill" id="sNew">New part</button>` : ''}<button class="pill solid" id="sSave">${st.partId ? 'Save changes' : 'Save part'}</button></div>
+    </section>
+    <div class="side">
+      <section class="panel glass"><h3>Parts in this song</h3><div id="sParts"></div>
+        <div class="kbd"><kbd>Space</kbd> preview · <kbd>I</kbd> / <kbd>O</kbd> start or end at playhead · <kbd>←</kbd><kbd>→</kbd> move start · <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> move end</div></section>
+      <section class="panel glass songs"><h3>Your songs</h3><input id="sFilter" placeholder="Find a song" value="${esc(st.filter)}"><div class="slist" id="sSongs"></div></section>
+    </div></div>`;
+  const wave = $('wave');
+  if (!s.duration) s.duration = 600; // until YouTube reports the real length
+  // Preview adapter: decoded audio through the engine, or the Studio's own YouTube player.
+  const pvr = st.pvr = isYT ? ytPreviewer(s) : {
+    play: (from, to, onEnd) => engine.previewPlay(s, from, to, onEnd).catch(e => toast('Could not load audio: ' + e.message)),
+    stop: () => engine.stopPreview(),
+    time: () => engine.previewTime(),
+    active: () => !!engine.pv,
+  };
+  const span = () => s.duration / st.zoom;
+  const view = () => { const sp = span(), mid = (st.a + st.b) / 2; const v0 = Math.max(0, Math.min(s.duration - sp, mid - sp / 2)); return [v0, v0 + sp]; };
+  let V = view();
+  const X = t => (t - V[0]) / (V[1] - V[0]) * 100;
+  const T = px => { const r = wave.getBoundingClientRect(); return Math.max(0, Math.min(s.duration, V[0] + (px - r.left) / r.width * (V[1] - V[0]))); };
+
+  function draw() {
+    const c = $('cv');
+    if (!c) return;
+    const r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    c.width = r.width * dpr; c.height = r.height * dpr;
+    const g = c.getContext('2d'), W = c.width, H = c.height, bw = 3 * dpr, gap = 2 * dpr, P = s.peaks || FLAT, N = P.length;
+    const ph = pvr.time() ?? st.ph;
+    for (let x = 0; x < W; x += bw + gap) {
+      const t0 = V[0] + x / W * (V[1] - V[0]), t1 = V[0] + (x + bw + gap) / W * (V[1] - V[0]);
+      let p = 0;
+      for (let k = Math.floor(t0 / s.duration * N); k <= Math.min(N - 1, Math.floor(t1 / s.duration * N)); k++) p = Math.max(p, P[k]);
+      const h = Math.max(2 * dpr, p * H * 0.88), inSel = t0 >= st.a && t0 <= st.b, played = inSel && ph != null && t0 <= ph;
+      g.fillStyle = played ? '#fff' : inSel ? 'rgba(255,255,255,.6)' : 'rgba(255,255,255,.2)';
+      g.beginPath(); g.roundRect ? g.roundRect(x, (H - h) / 2, bw, h, bw / 2) : g.rect(x, (H - h) / 2, bw, h); g.fill();
+    }
+    $('sel').style.left = X(st.a) + '%'; $('sel').style.width = (X(st.b) - X(st.a)) + '%';
+    $('fa').textContent = fmt1(st.a); $('fb').textContent = fmt1(st.b); $('len').textContent = fmt(st.b - st.a);
+    const phEl = $('ph');
+    phEl.style.display = ph != null && ph >= V[0] && ph <= V[1] ? '' : 'none';
+    if (ph != null) phEl.style.left = X(ph) + '%';
+    const sg = st.sug || { start: 0, end: 0 }, show = st.sug && !(Math.abs(sg.start - st.a) < 0.5 && Math.abs(sg.end - st.b) < 0.5);
+    $('sug').style.display = $('sugl').style.display = show && sg.end > V[0] && sg.start < V[1] ? '' : 'none';
+    $('sug').style.left = X(sg.start) + '%'; $('sug').style.width = (X(sg.end) - X(sg.start)) + '%'; $('sugl').style.left = X((sg.start + sg.end) / 2) + '%';
+    $('ruler').innerHTML = Array.from({ length: 9 }, (_, i) => `<span>${fmt(V[0] + i / 8 * (V[1] - V[0]))}</span>`).join('');
+  }
+  function sidebar() {
+    const mine = S.parts.filter(p => p.songId === s.id).sort((x, y) => x.start - y.start);
+    $('map').innerHTML = mine.map(p => `<div class="seg ${p.id === st.partId ? 'cur' : ''}" data-p="${p.id}" style="left:${p.start / s.duration * 100}%;width:${(p.end - p.start) / s.duration * 100}%" title="${esc(p.name)}">${esc(p.name)}</div>`).join('')
+      + (st.partId ? '' : `<div class="seg cur" style="left:${st.a / s.duration * 100}%;width:${(st.b - st.a) / s.duration * 100}%">${esc(st.name || 'New part')}</div>`);
+    $('sParts').innerHTML = mine.map(p => { const ms = S.mixes.filter(m => m.parts.includes(p.id)).map(m => m.name); return `<div class="pi ${p.id === st.partId ? 'on' : ''}" data-p="${p.id}"><b>${esc(p.name)}</b><time>${fmt(p.start)}–${fmt(p.end)}</time><div class="rangebar"><i style="left:${p.start / s.duration * 100}%;width:${(p.end - p.start) / s.duration * 100}%"></i></div><small>${ms.length ? 'in ' + esc(ms.join(', ')) : 'Not in a mix yet'}</small></div>`; }).join('')
+      || '<div class="muted-note">No parts yet. Drag across the waveform to select one.</div>';
+    $('sMixes').innerHTML = `<small>Add to</small>${S.mixes.map(m => `<button class="chip ${st.mixIds.has(m.id) ? 'on' : ''}" data-m="${m.id}">${esc(m.name)}</button>`).join('')}<button class="chip" data-m="new">＋ New mix</button>`;
+    const f = st.filter.toLowerCase();
+    $('sSongs').innerHTML = S.songs.filter(x => !f || (x.title + ' ' + x.artist).toLowerCase().includes(f)).map(x => { const n = S.parts.filter(p => p.songId === x.id).length; return `<div class="si ${x.id === s.id ? 'on' : ''}" data-s="${x.id}"><div class="art" style='${artStyle(x)}'></div><div><b>${esc(x.title)}</b><small>${esc(x.artist)}</small></div>${n ? `<span class="chip-n">✂ ${n}</span>` : ''}</div>`; }).join('');
+    $('sFiV').textContent = (+st.fadeIn).toFixed(1) + 's'; $('sFoV').textContent = (+st.fadeOut).toFixed(1) + 's';
+  }
+  const refresh = () => { draw(); sidebar(); };
+  const setPlayIcon = () => { const b = $('sPlay'); if (b) b.innerHTML = pvr.active() ? I.pause : I.play; };
+  function preview(from = st.a) {
+    Promise.resolve(pvr.play(from, st.b, () => { if (st.loop && route.name === 'studio' && st.songId === s.id) preview(st.a); else { st.ph = st.a; setPlayIcon(); draw(); } })).then(setPlayIcon);
+    setPlayIcon();
+  }
+  const togglePreview = () => { if (pvr.active()) { st.ph = pvr.time(); pvr.stop(); setPlayIcon(); draw(); } else preview(st.ph != null && st.ph > st.a && st.ph < st.b - 0.3 ? st.ph : st.a); };
+  st.togglePreview = togglePreview;
+  const edited = () => { if (pvr.active()) { const t = pvr.time(); if (t < st.a || t > st.b) preview(st.a); } refresh(); };
+
+  // waveform dragging
+  let mode = null, from = 0, downX = 0;
+  wave.onpointerdown = e => {
+    if (e.target.id === 'sug' && st.sug) { st.a = st.sug.start; st.b = st.sug.end; st.ph = st.a; V = view(); return edited(); }
+    wave.setPointerCapture(e.pointerId);
+    mode = e.target.dataset.h || 'new'; from = T(e.clientX); downX = e.clientX;
+  };
+  wave.onpointermove = e => {
+    if (!mode) return;
+    const t = T(e.clientX);
+    st.touched = true;
+    if (mode === 'a') st.a = Math.min(t, st.b - 1);
+    else if (mode === 'b') st.b = Math.max(t, st.a + 1);
+    else if (Math.abs(e.clientX - downX) > 4) { st.a = Math.min(from, t); st.b = Math.max(from, t); if (st.b - st.a < 1) st.b = Math.min(s.duration, st.a + 1); }
+    else return;
+    draw();
+  };
+  wave.onpointerup = e => {
+    if (mode === 'new' && Math.abs(e.clientX - downX) <= 4) {
+      st.ph = from;
+      if (from < st.a || from > st.b) { st.ph = from; pvr.stop(); Promise.resolve(pvr.play(from, Math.min(s.duration, from + 30), () => { setPlayIcon(); })).then(setPlayIcon); }
+      else preview(from);
+    } else if (mode) edited();
+    mode = null;
+  };
+  $('map').onclick = e => { const p = e.target.closest('[data-p]'); if (p) go(`#/studio/${s.id}/${p.dataset.p}`); };
+  $('sParts').onclick = e => { const p = e.target.closest('[data-p]'); if (p) go(`#/studio/${s.id}/${p.dataset.p}`); };
+  $('sSongs').onclick = e => { const x = e.target.closest('[data-s]'); if (x) go('#/studio/' + x.dataset.s); };
+  $('sFilter').oninput = e => { st.filter = e.target.value; sidebar(); };
+  $('sBest') && ($('sBest').onclick = () => { st.a = st.sug.start; st.b = st.sug.end; st.ph = st.a; V = view(); edited(); preview(st.a); toast('Selected the loudest stretch. Drag the edges to fine-tune.'); });
+  $('sPlay').onclick = togglePreview;
+  $('sLoop').onclick = e => { st.loop = !st.loop; e.currentTarget.classList.toggle('on', st.loop); };
+  $('sZoom').oninput = e => { st.zoom = +e.target.value; V = view(); draw(); };
+  $('sName').oninput = e => { st.name = e.target.value; if (!st.partId) sidebar(); };
+  $('sFi').oninput = e => { st.fadeIn = +e.target.value; sidebar(); };
+  $('sFo').oninput = e => { st.fadeOut = +e.target.value; sidebar(); };
+  $('sMixes').onclick = async e => {
+    const c = e.target.closest('[data-m]');
+    if (!c) return;
+    if (c.dataset.m === 'new') { const m = await newMix(); if (m) { st.mixIds.add(m.id); sidebar(); } return; }
+    st.mixIds.has(c.dataset.m) ? st.mixIds.delete(c.dataset.m) : st.mixIds.add(c.dataset.m);
+    sidebar();
+  };
+  $('sSave').onclick = () => {
+    const data = { songId: s.id, name: st.name.trim() || 'Fav part', start: +st.a.toFixed(2), end: +st.b.toFixed(2), fadeIn: +st.fadeIn, fadeOut: +st.fadeOut };
+    let p = partById(st.partId);
+    if (p) Object.assign(p, data); else { p = { id: uid(), ...data }; S.parts.push(p); }
+    for (const m of S.mixes) {
+      const has = m.parts.includes(p.id);
+      if (st.mixIds.has(m.id) && !has) m.parts.push(p.id);
+      if (!st.mixIds.has(m.id) && has) m.parts = m.parts.filter(id => id !== p.id);
+    }
+    // keep a playing queue in step with the edit
+    engine.queue.forEach(it => { if (it.partId === p.id) Object.assign(it, itemFromPart(p)); });
+    save();
+    const names = S.mixes.filter(m => st.mixIds.has(m.id)).map(m => m.name);
+    toast(names.length ? `Saved to ${names.join(', ')}` : 'Part saved. Add it to a mix to hear it in a playlist.');
+    if (st.partId) render(); else go(`#/studio/${s.id}/${p.id}`);
+  };
+  $('sNew') && ($('sNew').onclick = () => { st.songId = null; go('#/studio/' + s.id); render(); });
+  $('sDel') && ($('sDel').onclick = async () => {
+    const p = partById(st.partId);
+    if (!p || !await dialog({ title: `Delete "${p.name}"?`, text: 'It will be removed from every mix.', ok: 'Delete', danger: true })) return;
+    S.parts = S.parts.filter(x => x !== p);
+    S.mixes.forEach(m => m.parts = m.parts.filter(id => id !== p.id));
+    save(); st.songId = null; go('#/studio/' + s.id);
+  });
+  st.keys = e => {
+    const k = e.key.toLowerCase();
+    const ph = pvr.time() ?? st.ph ?? st.a;
+    if (k === 'i') { st.a = Math.min(ph, st.b - 1); edited(); }
+    else if (k === 'o') { st.b = Math.max(ph, st.a + 1); edited(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.altKey ? 0.1 : 0.5);
+      if (e.shiftKey) st.b = Math.min(s.duration, Math.max(st.a + 1, st.b + d)); else st.a = Math.max(0, Math.min(st.b - 1, st.a + d));
+      edited();
+    } else return false;
+    return true;
+  };
+  st.draw = draw;
+  if (isYT) {
+    // The Studio's YouTube player doubles as the preview; it also tells us the real length and title.
+    st.ytp.load(s.videoId, st.a);
+    st.ytp.ready.then(() => {
+      const poll = setInterval(() => {
+        if (st.ytp?.videoId !== s.videoId) return clearInterval(poll);
+        const d = st.ytp.duration();
+        if (!d) return;
+        clearInterval(poll);
+        const t = st.ytp.title();
+        let changed = false;
+        if (Math.abs(d - (s.durationKnown ? s.duration : 0)) > 1) { s.duration = d; s.durationKnown = true; changed = true; }
+        if (t && s.title === 'YouTube video') { s.title = t; changed = true; }
+        if (changed) { if (S.songs.includes(s)) db.putSong(s); if (!st.partId && !st.touched) { const r = defaultRange(s); st.a = r.a; st.b = r.b; } V = view(); refresh(); $('view').querySelector('.s-head p').innerHTML = `${artistLinks(s.artist)} · ${fmt(s.duration)} ${sourceBadge(s)}`; $('view').querySelector('.s-head h1').textContent = s.title; }
+      }, 300);
+    });
+  }
+  refresh();
+  setPlayIcon();
+}
+function bindEmpty(v) { v.onclick = e => { if (e.target.closest('[data-act=add]')) $('fileIn').click(); }; }
+
+// ---------------------------------------------------------------- player bar + queue panel
+const P = { track: $('track') };
+function updatePlayer() {
+  if (route.name === 'now' && !nowState.flow && engine.queue.length) return render();
+  const n = engine.now(), it = n?.it, s = it && songById(it.songId);
+  $('ppIcon').innerHTML = engine.playing ? '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>' : '<path d="M7 4.5v15l12.5-7.5z"/>';
+  $('pPlay').title = engine.playing ? 'Pause (Space)' : 'Play (Space)';
+  $('npT').textContent = s ? s.title : 'Nothing playing';
+  $('npS').textContent = engine.loading ? 'Loading…' : s ? s.artist + (S.queueName ? ' · ' + S.queueName : '') : (S.songs.length ? 'Pick a mix or a song to play' : 'Add music, then press play');
+  $('npArt').style.cssText = artStyle(s);
+  $('npP').hidden = !it?.label;
+  if (it?.label) $('npP').textContent = '✂ ' + it.label;
+  $('pEdit').hidden = !it?.partId;
+  $('band').style.display = s && it.label ? '' : 'none';
+  if (s) { $('band').style.left = it.start / s.duration * 100 + '%'; $('band').style.width = (it.end - it.start) / s.duration * 100 + '%'; $('tEnd').textContent = fmt(s.duration); }
+  $('pShuffle').classList.toggle('on', S.settings.shuffle);
+  const rep = $('pRepeat');
+  rep.classList.toggle('on', S.settings.repeat !== 'off');
+  rep.classList.toggle('one', S.settings.repeat === 'one');
+  rep.title = { all: 'Repeat all (click for repeat one)', one: 'Repeat this one (click to turn off)', off: 'Repeat off' }[S.settings.repeat];
+  document.body.classList.toggle('paused', !engine.playing);
+  // ambient
+  $('ambient').style.background = s ? `radial-gradient(circle at 50% 40%, ${s.color}, transparent 55%), radial-gradient(circle at 15% 85%, color-mix(in srgb, ${s.color} 40%, transparent), transparent 60%), #0a0b0d` : '';
+  // queue
+  if (!$('queue').hidden) {
+    const q = engine.queue, pos = n?.pos ?? 0;
+    const list = q.length ? Array.from({ length: Math.min(q.length, 30) }, (_, k) => (pos + k) % q.length).filter((x, k, a) => a.indexOf(x) === k) : [];
+    $('qlist').innerHTML = list.map((i, k) => { const x = q[i], so = songById(x.songId); return `<div class="qi" data-i="${i}"><div class="art" style='${artStyle(so)}'></div><div><b>${esc(songTitle(so))}</b><small>${x.label ? '✂ ' + esc(x.label) + ' · ' : ''}${fmt(x.end - x.start)}</small></div>${k ? '' : '<span class="eq"><i></i><i></i><i></i></span>'}</div>`; }).join('') || '<div class="muted-note">The queue is empty.</div>';
+  }
+  layoutFlow();
+  mediaSession(s, it);
+}
+function tick() {
+  const n = engine.now();
+  if (n) {
+    const s = songById(n.it.songId);
+    if (s) {
+      const pct = n.t / s.duration * 100;
+      $('fill').style.width = pct + '%'; $('knob').style.left = pct + '%';
+      $('tNow').textContent = fmt(n.t);
+    }
+  } else { $('fill').style.width = '0%'; $('tNow').textContent = '0:00'; $('tEnd').textContent = '0:00'; }
+  if (route.name === 'studio' && st.pvr?.active() && st.draw) st.draw();
+  requestAnimationFrame(tick);
+}
+engine.addEventListener('change', updatePlayer);
+$('pPlay').onclick = () => { if (!engine.queue.length) { const m = S.mixes.find(x => x.parts.length); if (m) playMix(m); else if (S.songs.length) playSongs(S.songs, 0); return; } engine.toggle(); };
+$('pNext').onclick = () => engine.next();
+$('pPrev').onclick = () => engine.prev();
+$('pShuffle').onclick = () => {
+  S.settings.shuffle = !S.settings.shuffle; save();
+  if (engine.queue.length > 1) {
+    const n = engine.now();
+    const rest = engine.queue.filter((_, i) => i !== n.pos);
+    if (S.settings.shuffle) { engine.queue = [n.it, ...shuffled(rest)]; engine.pos = 0; if (engine.cur) engine.cur.pos = 0; if (engine.paused) engine.paused.pos = 0; engine.replan(); }
+  }
+  toast(S.settings.shuffle ? 'Shuffle on' : 'Shuffle off');
+  updatePlayer();
+};
+$('pRepeat').onclick = () => {
+  S.settings.repeat = { all: 'one', one: 'off', off: 'all' }[S.settings.repeat];
+  applyRepeat(); save(); engine.replan(); updatePlayer();
+  toast({ all: 'Repeat all', one: 'Repeat this part', off: 'Repeat off' }[S.settings.repeat]);
+};
+function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.repeatAll = S.settings.repeat === 'all'; }
+$('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
+$('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
+$('np').onclick = () => go('#/now');
+$('qlist').onclick = e => { const r = e.target.closest('[data-i]'); if (r) engine.start(+r.dataset.i); };
+$('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
+$('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };
+$('xfade').onchange = () => engine.replan();
+P.track.onpointerdown = e => {
+  const n = engine.now();
+  if (!n) return;
+  const s = songById(n.it.songId), r = P.track.getBoundingClientRect();
+  const t = (e.clientX - r.left) / r.width * s.duration;
+  if (n.it.label && (t < n.it.start || t > n.it.end)) toast('That is outside this part. Edit the part to change its range.');
+  engine.seek(t);
+};
+let searchT;
+$('q').oninput = () => { clearTimeout(searchT); searchT = setTimeout(() => { if (route.name !== 'search') go('#/search'); else render(); }, 250); };
+$('q').onfocus = () => { if (route.name !== 'search' && $('q').value.trim()) go('#/search'); };
+$('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; render(); e.target.blur(); } };
+
+function mediaSession(s, it) {
+  if (!('mediaSession' in navigator)) return;
+  const key = s ? s.id + (it.label || '') : '';
+  if (mediaSession.key !== key) {
+    mediaSession.key = key;
+    navigator.mediaSession.metadata = s ? new MediaMetadata({ title: it.label ? `${s.title} (${it.label})` : s.title, artist: s.artist, album: S.queueName, artwork: (coverURL(s) || s.artUrl) ? [{ src: coverURL(s) || s.artUrl, sizes: '512x512' }] : [] }) : null;
+  }
+  navigator.mediaSession.playbackState = engine.playing ? 'playing' : 'paused';
+}
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => engine.toggle());
+  navigator.mediaSession.setActionHandler('pause', () => engine.pause());
+  navigator.mediaSession.setActionHandler('nexttrack', () => engine.next());
+  navigator.mediaSession.setActionHandler('previoustrack', () => engine.prev());
+}
+
+addEventListener('keydown', e => {
+  if (!$('modal').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && document.activeElement.type !== 'range') return;
+  if (route.name === 'studio' && st.keys) {
+    if (e.code === 'Space') { e.preventDefault(); return st.togglePreview(); }
+    if (st.keys(e)) return e.preventDefault();
+  }
+  if (e.code === 'Space') { e.preventDefault(); $('pPlay').click(); }
+  else if (route.name === 'now' && e.key === 'ArrowRight') engine.next();
+  else if (route.name === 'now' && e.key === 'ArrowLeft') engine.prev();
+  else if (e.key === '/') { e.preventDefault(); $('q').focus(); }
+});
+addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); layoutFlow(); });
+
+// ---------------------------------------------------------------- boot
+(async () => {
+  try {
+    S.songs = await db.allSongs() || [];
+    S.songs.forEach(x => x.provider ??= 'local');
+    const saved = await db.get('state');
+    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.settings, saved.settings || {}); }
+  } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
+  if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
+  engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; applyRepeat();
+  $('vol').value = S.settings.volume; $('xfade').value = S.settings.xfade; $('xfadeV').textContent = (+S.settings.xfade).toFixed(1) + 's';
+  route = parseRoute();
+  render(true);
+  requestAnimationFrame(tick);
+})();
+
+// for testing in the console
+window.encore = { S, engine, addFiles, playMix };

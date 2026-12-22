@@ -1,0 +1,304 @@
+// Playback engine: plays a queue of items {songId, start, end, fadeIn, fadeOut, ...} with crossfades.
+//
+// A "voice" is one playing item. Two kinds share one interface (elapsed(), kill(), onended):
+//   BufferVoice  - decoded audio (local files, Audius). Scheduled on the audio clock, so the next
+//                  part is queued ahead of time and transitions are sample-accurate.
+//   YouTubeVoice - drives a YouTube IFrame player. No raw audio, so fades are volume ramps and the
+//                  next part starts when this one is `xfade` seconds from its end.
+
+export class Engine extends EventTarget {
+  constructor({ getSong, loadAudio, youtube }) {
+    super();
+    this.getSong = getSong;
+    this.loadAudio = loadAudio;   // (ctx, song, start, end) => Promise<{buf, base}>
+    this.youtube = youtube;       // { acquire() => player|null, release(player) }
+    this.voices = new Set();
+    this.queue = [];
+    this.pos = 0;
+    this.cur = null;
+    this.playing = false;
+    this.loading = false;
+    this.paused = null;           // {pos, offset}
+    this.repeatOne = false;
+    this.repeatAll = true;
+    this.xfade = 1.5;
+    this._vol = 0.8;
+    this.gen = 0;
+    this.pv = null;               // studio preview
+  }
+
+  get ctx() {
+    if (!this._ctx) {
+      this._ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.master = this._ctx.createGain();
+      this.master.gain.value = this._vol;
+      this.master.connect(this._ctx.destination);
+    }
+    return this._ctx;
+  }
+  get volume() { return this._vol; }
+  set volume(v) { this._vol = v; if (this.master) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
+  emit() { this.dispatchEvent(new Event('change')); }
+  fail(msg) { this.dispatchEvent(new CustomEvent('error', { detail: msg })); }
+
+  isYT(it) { return this.getSong(it.songId)?.provider === 'youtube'; }
+  // Everything a voice needs before it can start: decoded audio, or nothing for YouTube.
+  async prepare(it) {
+    const s = this.getSong(it.songId);
+    if (!s) throw new Error('Song missing');
+    if (s.provider === 'youtube') return null;
+    return this.loadAudio(this.ctx, s, it.start, it.end);
+  }
+
+  setQueue(items, pos = 0) { this.queue = items; return this.start(pos, 0); }
+
+  async start(pos, offset = 0) {
+    this.stopPreview();
+    const gen = ++this.gen;
+    this.killAll(0.25);
+    this.paused = null;
+    this.pos = pos;
+    const it = this.queue[pos];
+    if (!it) return this.stop();
+    this.playing = true;
+    this.loading = true;
+    this.emit();
+    let audio;
+    try { audio = await this.prepare(it); }
+    catch (e) {
+      if (gen !== this.gen) return;
+      this.fail(`Could not play "${it.label || this.getSong(it.songId)?.title || 'this'}": ${e.message}`);
+      this.loading = false;
+      if (this.queue.length > 1 && !this.skipping) { this.skipping = true; this.next(); this.skipping = false; } else this.stop();
+      return;
+    }
+    if (gen !== this.gen) return;
+    if (this.isYT(it)) this.ctx.resume(); else await this.ctx.resume();
+    this.loading = false;
+    const v = this.makeVoice(it, audio, this.ctx.currentTime + 0.04, offset, offset > 0 ? 0.2 : it.fadeIn, pos, gen);
+    if (!v) return this.stop();
+    this.promote(v, gen);
+  }
+
+  makeVoice(it, audio, when, offset, fadeIn, pos, gen) {
+    const v = this.isYT(it) ? this.ytVoice(it, when, offset, fadeIn, pos, gen) : this.bufferVoice(it, audio, when, offset, fadeIn, pos, gen);
+    if (v) this.voices.add(v);
+    return v;
+  }
+
+  envelope(it, len, fadeIn) {
+    return { fi: Math.min(fadeIn, len / 2), fo: Math.min(Math.max(it.fadeOut, this.xfade), len / 2) };
+  }
+
+  bufferVoice(it, { buf, base }, when, offset, fadeIn, pos, gen) {
+    const c = this.ctx;
+    const from = Math.max(0, it.start + offset - base);
+    const len = Math.max(0.05, Math.min(it.end - it.start - offset, buf.duration - from));
+    const src = c.createBufferSource(), g = c.createGain();
+    src.buffer = buf;
+    src.connect(g).connect(this.master);
+    const { fi, fo } = this.envelope(it, len, fadeIn);
+    g.gain.setValueAtTime(fi > 0 ? 0 : 1, when);
+    if (fi > 0) g.gain.linearRampToValueAtTime(1, when + fi);
+    g.gain.setValueAtTime(1, when + len - fo);
+    g.gain.linearRampToValueAtTime(0, when + len);
+    src.start(when, from, len);
+    const v = {
+      kind: 'buffer', when, len, offset, it, pos, gen,
+      elapsed: () => Math.min(len, Math.max(0, c.currentTime - when)),
+      kill: f => {
+        v.killed = true;
+        const t = c.currentTime;
+        try {
+          g.gain.cancelScheduledValues(t);
+          g.gain.setValueAtTime(g.gain.value, t);
+          g.gain.linearRampToValueAtTime(0, t + f);
+          src.stop(t + f + 0.02);
+        } catch { /* already stopped */ }
+      },
+    };
+    src.onended = () => this.ended(v);
+    return v;
+  }
+
+  ytVoice(it, when, offset, fadeIn, pos, gen) {
+    const p = this.youtube.acquire();
+    if (!p) { this.fail('YouTube player is not available'); return null; }
+    const song = this.getSong(it.songId);
+    // A pasted link has no length until the player loads it; treat the end as open until then.
+    let end = it.end > 0 ? it.end : 1e6;
+    const startT = it.start + offset;
+    let len = Math.max(0.05, end - startT);
+    const { fi, fo } = this.envelope(it, len, fadeIn);
+    let started = false, done = false, startedAt = 0, killAt = 0, killFrom = 1, killLen = 0;
+    p.setVolume(0);
+    p.load(this.getSong(it.songId).videoId, startT);
+    const v = {
+      kind: 'youtube', when, len, offset, it, pos, gen, player: p,
+      elapsed: () => started ? Math.min(len, Math.max(0, p.time() - startT)) : 0,
+      kill: f => {
+        if (v.killed) return;
+        v.killed = true;
+        clearTimeout(v.timer);
+        if (!started || f <= 0) return finish(false);
+        killAt = performance.now(); killLen = f * 1000; killFrom = v.gain || 0;
+      },
+    };
+    const finish = notify => {
+      if (done) return;
+      done = true;
+      clearInterval(v.iv); clearTimeout(v.timer);
+      p.pause(); p.setVolume(0);
+      this.youtube.release(p);
+      if (notify) this.ended(v);
+      this.emit();
+    };
+    v.timer = setTimeout(() => {
+      if (v.killed) return;
+      started = true; startedAt = performance.now();
+      p.play(startT);
+      this.emit();
+    }, Math.max(0, (when - this.ctx.currentTime) * 1000));
+    v.iv = setInterval(() => {
+      if (!started) return;
+      if (v.killed) {
+        const k = Math.min(1, (performance.now() - killAt) / Math.max(1, killLen));
+        p.setVolume(killFrom * (1 - k) * this._vol);
+        if (k >= 1) finish(false);
+        return;
+      }
+      const d = p.duration();
+      if (d && end > d) {
+        end = d; len = Math.max(0.05, end - startT); v.len = len;
+        if (!song.duration) { song.duration = d; if (it.end > d || !it.end) it.end = d; this.emit(); }
+      }
+      const t = p.time(), el = t - startT;
+      let g = 1;
+      if (fi > 0 && el < fi) g = Math.max(0, el / fi);
+      if (fo > 0 && end - t < fo) g = Math.min(g, Math.max(0, (end - t) / fo));
+      v.gain = g;
+      p.setVolume(g * this._vol);
+      if (!v.near && v.nearLead != null && end - t <= v.nearLead && performance.now() - startedAt > 400) { v.near = true; v.onNear?.(); }
+      if (t >= end - 0.05 || p.state === 0) finish(true);
+    }, 50);
+    return v;
+  }
+
+  ended(v) {
+    this.voices.delete(v);
+    if (v.killed || v.gen !== this.gen) return;
+    if (v.next) this.promote(v.next, v.gen);
+    else if (this.cur === v) { this.playing = false; this.cur = null; this.emit(); }
+  }
+
+  promote(v, gen) {
+    if (gen !== this.gen || v.promoted || v.killed) return;
+    v.promoted = true;
+    this.cur = v;
+    this.pos = v.pos;
+    this.emit();
+    this.prepareNext(v, gen);
+  }
+
+  nextPos(p) {
+    if (this.repeatOne) return p;
+    if (p + 1 < this.queue.length) return p + 1;
+    return this.repeatAll && this.queue.length ? 0 : null;
+  }
+
+  async prepareNext(v, gen) {
+    const np = this.nextPos(v.pos);
+    if (np == null) return;
+    const it = this.queue[np];
+    let audio;
+    try { audio = await this.prepare(it); } catch { return; }
+    if (gen !== this.gen || v.killed || this.cur !== v) return;
+    const xf = Math.min(this.xfade, v.len / 2, (it.end - it.start) / 2);
+    const fadeIn = Math.max(it.fadeIn, xf);
+    if (v.kind === 'youtube') {
+      // YouTube time can drift (buffering), so start the next part from the player's own clock.
+      v.nearLead = xf;
+      v.onNear = () => {
+        if (gen !== this.gen || v.killed) return;
+        const nv = this.makeVoice(it, audio, this.ctx.currentTime + 0.02, 0, fadeIn, np, gen);
+        if (nv) { v.next = nv; this.promote(nv, gen); }
+      };
+      return;
+    }
+    const at = Math.max(this.ctx.currentTime + 0.02, v.when + v.len - xf);
+    const nv = this.makeVoice(it, audio, at, 0, fadeIn, np, gen);
+    if (!nv) return;
+    v.next = nv;
+    clearTimeout(this.uiTimer);
+    this.uiTimer = setTimeout(() => this.promote(nv, gen), Math.max(0, (at - this.ctx.currentTime) * 1000));
+  }
+
+  // Re-plan what comes next (after repeat, shuffle or crossfade changes).
+  replan() {
+    const v = this.cur;
+    if (!v || !this.playing) return;
+    if (v.next && !v.next.promoted) { v.next.kill(0.05); this.voices.delete(v.next); }
+    v.next = null; v.near = false; v.onNear = null;
+    this.prepareNext(v, this.gen);
+  }
+
+  killAll(f) { clearTimeout(this.uiTimer); for (const v of [...this.voices]) { v.kill(f); this.voices.delete(v); } this.cur = null; }
+
+  now() {
+    const v = this.cur;
+    if (v && this.playing) return { it: v.it, pos: v.pos, t: v.it.start + v.offset + v.elapsed() };
+    if (this.paused) { const it = this.queue[this.paused.pos]; if (it) return { it, pos: this.paused.pos, t: it.start + this.paused.offset }; }
+    const it = this.queue[this.pos];
+    return it ? { it, pos: this.pos, t: it.start } : null;
+  }
+
+  pause() {
+    const n = this.now();
+    if (!this.playing || !n) return;
+    this.gen++;
+    this.killAll(0.15);
+    this.playing = false;
+    this.loading = false;
+    this.paused = { pos: n.pos, offset: n.t - n.it.start };
+    this.emit();
+  }
+  toggle() {
+    if (this.playing) return this.pause();
+    if (this.paused) return this.start(this.paused.pos, this.paused.offset);
+    if (this.queue.length) return this.start(this.pos, 0);
+  }
+  seek(t) {
+    const pos = this.paused?.pos ?? this.pos, it = this.queue[pos];
+    if (!it) return;
+    const off = Math.min(Math.max(0, t - it.start), it.end - it.start - 0.3);
+    if (this.playing) this.start(pos, off);
+    else { this.paused = { pos, offset: off }; this.emit(); }
+  }
+  next() { if (this.queue.length) this.start((this.pos + 1) % this.queue.length); }
+  prev() {
+    const n = this.now();
+    if (n && n.t - n.it.start > 3) return this.start(n.pos, 0);
+    if (this.queue.length) this.start((this.pos - 1 + this.queue.length) % this.queue.length);
+  }
+  stop() { this.gen++; this.killAll(0.1); this.playing = false; this.loading = false; this.paused = null; this.emit(); }
+
+  // ---- studio preview for decoded sources (YouTube previews use the studio's own player) ----
+  async previewPlay(song, from, to, onEnd) {
+    this.stopPreview();
+    if (this.playing) this.pause();
+    const token = this.pvToken = {};
+    const { buf, base } = await this.loadAudio(this.ctx, song, from, to);
+    if (this.pvToken !== token) return;
+    await this.ctx.resume();
+    const c = this.ctx, src = c.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.master);
+    const when = c.currentTime + 0.02;
+    src.start(when, Math.max(0, from - base), Math.max(0.05, to - from));
+    const p = { src, when, from };
+    this.pv = p;
+    src.onended = () => { if (this.pv === p) { this.pv = null; onEnd?.(); } };
+  }
+  stopPreview() { this.pvToken = null; if (this.pv) { const p = this.pv; this.pv = null; try { p.src.stop(); } catch {} } }
+  previewTime() { return this.pv ? this.pv.from + Math.max(0, this.ctx.currentTime - this.pv.when) : null; }
+}
