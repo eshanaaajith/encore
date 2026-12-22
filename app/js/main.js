@@ -1,10 +1,11 @@
 import { db } from './store.js';
 import { Engine } from './engine.js';
 import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.js';
+import { lyricsFor, setLyricsOffset, lineAt } from './lyrics.js';
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true }, queueName: '' };
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false }, queueName: '' };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
 const partById = id => S.parts.find(p => p.id === id);
@@ -53,6 +54,7 @@ const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state
 
 // ---------------------------------------------------------------- icons
 const I = {
+  mic: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>',
   heart: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>',
   heartFill: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>',
   more: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>',
@@ -421,7 +423,10 @@ function renderNow(v) {
     nowState.flow = null;
     return;
   }
-  v.innerHTML = `<div class="stage" id="stage"><div class="np-label">${esc(S.queueName)}</div><div class="flow" id="flow"></div>
+  document.body.classList.toggle('lyr-on', !!S.settings.lyrics);
+  v.innerHTML = `<div class="stage ${S.settings.lyrics ? 'lyr' : ''}" id="stage"><div class="np-label">${esc(S.queueName)}</div><div class="flow" id="flow"></div>
+    <button class="pill lyr-btn ${S.settings.lyrics ? 'on' : ''}" data-a="lyrics" title="Show synced lyrics">${I.mic} Lyrics</button>
+    ${S.settings.lyrics ? `<div class="lyrics glass" id="lyrics"><div class="lyr-head"><b>Lyrics</b><span class="lyr-sync" title="Adjust if the lyrics run early or late"><button data-lo="-0.5">−0.5s</button><span id="lyrOff"></span><button data-lo="0.5">+0.5s</button></span></div><div class="lyr-body" id="lyrBody"></div></div>` : ''}
     <button class="arrow l glass" data-a="prev" title="Previous">${I.left}</button><button class="arrow r glass" data-a="next" title="Next">${I.right}</button></div>`;
   nowState.flow = $('flow');
   nowState.queue = null;
@@ -429,10 +434,67 @@ function renderNow(v) {
     const a = e.target.closest('[data-a]')?.dataset.a;
     if (a === 'prev') engine.prev();
     if (a === 'next') engine.next();
+    if (a === 'lyrics') { S.settings.lyrics = !S.settings.lyrics; save(); lyr.songId = null; return render(); }
+    const lo = e.target.closest('[data-lo]');
+    if (lo) return nudgeLyrics(+lo.dataset.lo);
+    const ln = e.target.closest('.lyr-body p[data-t]');
+    if (ln) return seekToLine(+ln.dataset.t);
     const c = e.target.closest('.fc');
     if (c) { const i = +c.dataset.i; if (i === engine.now()?.pos) engine.toggle(); else engine.start(i); }
   };
   layoutFlow();
+  if (S.settings.lyrics) showLyrics();
+}
+// ---- synced lyrics on Now Playing
+const lyr = { songId: null, data: null, idx: -2, itKey: null };
+const lyrMsg = t => `<div class="lyr-msg">${t}</div>`;
+async function showLyrics() {
+  const n = engine.now(), s = n && songById(n.it.songId), body = $('lyrBody');
+  if (!s || !body) return;
+  if (lyr.songId === s.id && lyr.data && body.dataset.song === s.id) return;
+  lyr.songId = s.id; lyr.data = null; lyr.idx = -2; lyr.itKey = null; body.dataset.song = s.id;
+  body.innerHTML = lyrMsg('Looking for lyrics…');
+  let d;
+  try { d = await lyricsFor(s); } catch { if (lyr.songId === s.id) body.innerHTML = lyrMsg('Could not reach the lyrics service.'); return; }
+  if (lyr.songId !== s.id || !$('lyrBody')) return;
+  lyr.data = d;
+  const b = $('lyrBody');
+  if (d.none) b.innerHTML = lyrMsg(`No lyrics found for “${esc(s.title)}”.<br><small>Instrumentals and many independent tracks have none.</small>`);
+  else if (d.synced) b.innerHTML = `<div class="lyr-pad"></div>${d.lines.map((l, i) => `<p data-i="${i}" data-t="${l.t}">${esc(l.text) || '♪'}</p>`).join('')}<div class="lyr-pad"></div><small class="lyr-src">Lyrics: LRCLIB</small>`;
+  else b.innerHTML = `<div class="lyr-msg"><small>These lyrics aren't time-synced.</small></div>${d.plain.split('\n').map(t => `<p class="plain">${esc(t) || '&nbsp;'}</p>`).join('')}<small class="lyr-src">Lyrics: LRCLIB</small>`;
+  $('lyrOff') && ($('lyrOff').textContent = d.offset ? (d.offset > 0 ? '+' : '') + d.offset + 's' : '');
+  document.querySelector('.lyr-sync')?.classList.toggle('hidden', !d.synced);
+}
+function tickLyrics(n) {
+  const body = $('lyrBody');
+  if (!body || !n) return;
+  if (n.it.songId !== lyr.songId) return showLyrics();
+  const d = lyr.data;
+  if (!d?.synced) return;
+  const k = `${n.it.key}|${n.it.start}|${n.it.end}`; // a YouTube song's end is 0 until the video reports its length
+  if (lyr.itKey !== k) { // dim the lines outside the part that's playing
+    lyr.itKey = k;
+    const whole = !(n.it.end > n.it.start) || n.it.whole;
+    body.querySelectorAll('p[data-t]').forEach(p => { const t = +p.dataset.t + d.offset; p.classList.toggle('out', !whole && (t < n.it.start - 0.5 || t > n.it.end)); });
+  }
+  const i = lineAt(d.lines, n.t - d.offset);
+  if (i === lyr.idx) return;
+  lyr.idx = i;
+  body.querySelector('p.cur')?.classList.remove('cur');
+  const p = body.querySelector(`p[data-i="${i}"]`);
+  if (p) { p.classList.add('cur'); body.scrollTo({ top: p.offsetTop - body.clientHeight / 2 + p.offsetHeight / 2, behavior: 'smooth' }); }
+}
+async function nudgeLyrics(dv) {
+  const s = songById(lyr.songId); if (!s || !lyr.data) return;
+  lyr.data = await setLyricsOffset(s, (lyr.data.offset || 0) + dv);
+  lyr.idx = -2; lyr.itKey = null;
+  $('lyrOff').textContent = lyr.data.offset ? (lyr.data.offset > 0 ? '+' : '') + lyr.data.offset + 's' : '';
+}
+function seekToLine(t) {
+  const n = engine.now(); if (!n || !lyr.data) return;
+  const at = t + (lyr.data.offset || 0);
+  if (at < n.it.start - 0.5 || at > n.it.end) return toast('That line is outside this part');
+  engine.seek(Math.max(n.it.start, at - 0.2));
 }
 function layoutFlow() {
   const flow = nowState.flow;
@@ -671,6 +733,7 @@ function renderStudio(v) {
   const s = songById(st.songId);
   if (s.provider === 'audius' && !s.peaks) return studioDownload(v, s);
   const isYT = s.provider === 'youtube';
+  st.markLyr = null; // set again below once this song's lyrics load
   v.innerHTML = `<div class="studio">
     <section class="panel glass">
       <div class="s-head">${isYT ? '<div class="ytstudio"><div id="ytStudio"></div></div>' : `<div class="art" style='${artStyle(s)}'></div>`}<div><h1>${esc(s.title)}</h1><p>${artistLinks(s.artist)} · ${s.duration ? fmt(s.duration) : 'loading length…'} ${sourceBadge(s)}</p></div><div class="sp"></div>
@@ -698,6 +761,7 @@ function renderStudio(v) {
     <div class="side">
       <section class="panel glass"><h3>Parts in this song</h3><div id="sParts"></div>
         <div class="kbd"><kbd>Space</kbd> preview · <kbd>I</kbd> / <kbd>O</kbd> start or end at playhead · <kbd>←</kbd><kbd>→</kbd> move start · <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> move end</div></section>
+      <section class="panel glass lyrpick"><h3>Pick by lyrics</h3><div id="sLyr"><div class="muted-note">Looking for lyrics…</div></div></section>
       <section class="panel glass songs"><h3>Your songs</h3><input id="sFilter" placeholder="Find a song" value="${esc(st.filter)}"><div class="slist" id="sSongs"></div></section>
     </div></div>`;
   const wave = $('wave');
@@ -791,6 +855,44 @@ function renderStudio(v) {
   $('sSongs').onclick = e => { const x = e.target.closest('[data-s]'); if (x) go('#/studio/' + x.dataset.s); };
   $('sFilter').oninput = e => { st.filter = e.target.value; sidebar(); };
   $('sBest') && ($('sBest').onclick = () => { st.a = st.sug.start; st.b = st.sug.end; st.ph = st.a; V = view(); edited(); preview(st.a); toast('Selected the loudest stretch. Drag the edges to fine-tune.'); });
+  // Pick by lyrics: click the first line, then the last; the part snaps to those lines.
+  let lyrData = null, lyrFrom = null;
+  const lyrTimes = (i0, i1) => {
+    const L = lyrData.lines, off = lyrData.offset || 0, lo = Math.min(i0, i1), hi = Math.max(i0, i1);
+    const a = Math.max(0, L[lo].t + off - 0.35);
+    const next = L.slice(hi + 1).find(l => l.t > L[hi].t);
+    const b = Math.min(s.duration, next ? next.t + off - 0.1 : L[hi].t + off + 6);
+    return [a, Math.max(a + 1, b)];
+  };
+  function markLyr() {
+    const box = $('sLyr'); if (!box || !lyrData?.synced) return;
+    const off = lyrData.offset || 0;
+    box.querySelectorAll('[data-li]').forEach(el => {
+      const i = +el.dataset.li, t = lyrData.lines[i].t + off;
+      el.classList.toggle('in', t >= st.a - 0.4 && t < st.b - 0.2);
+      el.classList.toggle('from', i === lyrFrom);
+    });
+    $('lyrHint').textContent = lyrFrom == null ? 'Click the first line of the part.' : 'Now click the last line.';
+  }
+  lyricsFor(s).then(d => {
+    const box = $('sLyr'); if (!box || st.songId !== s.id) return;
+    lyrData = d;
+    if (d.none || !d.synced) { box.innerHTML = `<div class="muted-note">${d.none ? 'No synced lyrics found for this song.' : "This song's lyrics aren't time-synced."}</div>`; return; }
+    box.innerHTML = `<div class="lyr-hint" id="lyrHint"></div><div class="lyr-list">${d.lines.map((l, i) => `<button data-li="${i}"><span>${fmt(l.t + (d.offset || 0))}</span>${esc(l.text) || '♪'}</button>`).join('')}</div>`;
+    markLyr();
+    box.onclick = e => {
+      const b = e.target.closest('[data-li]'); if (!b) return;
+      const i = +b.dataset.li;
+      if (lyrFrom == null) { lyrFrom = i; [st.a, st.b] = lyrTimes(i, i); }
+      else {
+        const first = Math.min(lyrFrom, i);
+        [st.a, st.b] = lyrTimes(lyrFrom, i); lyrFrom = null;
+        if (!st.name && lyrData.lines[first].text) { st.name = lyrData.lines[first].text.slice(0, 40); $('sName').value = st.name; } // the opening words make a good name
+      }
+      st.touched = true; st.ph = st.a; V = view(); edited(); markLyr(); preview(st.a);
+    };
+  }).catch(() => { const box = $('sLyr'); if (box) box.innerHTML = '<div class="muted-note">Could not reach the lyrics service.</div>'; });
+  st.markLyr = markLyr;
   $('sPlay').onclick = togglePreview;
   $('sLoop').onclick = e => { st.loop = !st.loop; e.currentTarget.classList.toggle('on', st.loop); };
   $('sZoom').oninput = e => { st.zoom = +e.target.value; V = view(); draw(); };
@@ -1158,6 +1260,7 @@ function tick() {
     }
   } else { $('fill').style.width = '0%'; $('tNow').textContent = '0:00'; $('tEnd').textContent = '0:00'; }
   if (route.name === 'studio' && st.pvr?.active() && st.draw) st.draw();
+  if (route.name === 'now' && S.settings.lyrics) tickLyrics(n);
   requestAnimationFrame(tick);
 }
 engine.addEventListener('change', updatePlayer);
