@@ -158,15 +158,23 @@ export class YouTubePlayer {
       });
     }));
   }
-  async load(videoId, start) { await this.ready; this.videoId = videoId; this.p.cueVideoById({ videoId, startSeconds: start }); }
+  // Preload a video (used only when a part is scheduled to start later, e.g. the next part in a crossfade).
+  async load(videoId, start, cue = true) { this.videoId = videoId; await this.ready; if (cue && this.videoId === videoId) this.p.cueVideoById({ videoId, startSeconds: start }); }
   async play(start) {
     await this.ready;
-    // playVideo() right after a cue is ignored, so a video that hasn't started yet is (re)loaded at the start time.
-    if (![1, 2, 3].includes(this.state) && this.videoId) return this.p.loadVideoById({ videoId: this.videoId, startSeconds: start ?? 0 });
-    if (start != null) this.p.seekTo(start, true);
-    this.p.playVideo();
+    const token = this.playToken = {};
+    // playVideo() right after a cue is often ignored, so a video that hasn't started yet is (re)loaded at the start time.
+    if (![1, 2, 3].includes(this.state) && this.videoId) this.p.loadVideoById({ videoId: this.videoId, startSeconds: start ?? 0 });
+    else { if (start != null) this.p.seekTo(start, true); this.p.playVideo(); }
+    // A fresh player can still drop the first command: nudge it until it is playing or buffering.
+    for (const wait of [1200, 2500, 4000]) {
+      await new Promise(r => setTimeout(r, wait));
+      if (this.playToken !== token || this.stopped || [1, 3].includes(this.state)) return;
+      if (wait === 2500) this.p.loadVideoById({ videoId: this.videoId, startSeconds: start ?? 0 });
+      else this.p.playVideo();
+    }
   }
-  pause() { this.p?.pauseVideo?.(); }
+  pause() { this.playToken = null; this.p?.pauseVideo?.(); }
   seek(t) { this.p?.seekTo?.(t, true); }
   setVolume(v) { this.p?.setVolume?.(Math.round(Math.max(0, Math.min(1, v)) * 100)); }
   time() { return this.p?.getCurrentTime?.() || 0; }

@@ -132,7 +132,8 @@ export class Engine extends EventTarget {
     const { fi, fo } = this.envelope(it, len, fadeIn);
     let started = false, done = false, startedAt = 0, killAt = 0, killFrom = 1, killLen = 0;
     p.setVolume(0);
-    p.load(this.getSong(it.songId).videoId, startT);
+    // Only cue ahead when the part starts later; cueing right before playing makes YouTube ignore the play.
+    p.load(song.videoId, startT, when - this.ctx.currentTime > 1);
     const v = {
       kind: 'youtube', when, len, offset, it, pos, gen, player: p,
       elapsed: () => started ? Math.min(len, Math.max(0, p.time() - startT)) : 0,

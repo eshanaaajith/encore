@@ -24,10 +24,24 @@ const yt = {
   },
   release(p) { this.busy.delete(p); updateDock(); },
 };
+// On Now Playing a YouTube part plays big in the centre; "pop out" shrinks it to the corner.
+// Elsewhere it stays in the corner: YouTube's terms don't allow hiding a playing video.
+let poppedOut = false;
 function updateDock() {
-  const dock = document.getElementById('ytdock');
-  dock.hidden = !yt.busy.size;
-  yt.players.forEach((p, i) => { document.getElementById('ytslot' + i).hidden = !yt.busy.has(p); });
+  const dock = document.getElementById('ytdock'), btn = document.getElementById('pMini');
+  const busy = yt.busy.size > 0, cur = typeof engine !== 'undefined' && engine.cur?.kind === 'youtube' ? engine.cur.player : null;
+  const big = busy && !!cur && route.name === 'now' && !poppedOut;
+  dock.hidden = !busy;
+  dock.classList.toggle('big', big);
+  document.body.classList.toggle('yt-big', big);
+  yt.players.forEach((p, i) => {
+    const slot = document.getElementById('ytslot' + i);
+    slot.hidden = !yt.busy.has(p);
+    slot.style.zIndex = p === cur ? 2 : 1;
+  });
+  btn.hidden = !busy;
+  btn.classList.toggle('on', busy && !big);
+  btn.title = big ? 'Pop out the video' : route.name === 'now' ? 'Show the video big' : 'Show the video big on Now Playing';
 }
 const engine = new Engine({ getSong: songById, loadAudio, youtube: yt });
 engine.addEventListener('error', e => toast(e.detail));
@@ -193,6 +207,7 @@ function render(animate) {
   const v = $('view');
   const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist };
   if (route.name !== 'now') nowState.flow = null;
+  updateDock();
   views[route.name](v);
   if (animate) { v.firstElementChild?.classList.add('view-enter'); v.scrollTop = 0; }
   updatePlayer();
@@ -401,14 +416,16 @@ function layoutFlow() {
         <div class="meta">${it.label ? `<span class="part">✂ ${esc(it.label)} · ${fmt(it.start)}–${fmt(it.end)}</span>` : ''}<b>${esc(songTitle(s))}</b><span>${esc(s?.artist || '')}</span></div></div>`;
     }).join('');
   }
-  const w = flow.clientWidth;
+  const w = flow.clientWidth, big = document.body.classList.contains('yt-big');
   [...flow.children].forEach((c, i) => {
     const o = i - cur, ab = Math.abs(o);
     if (ab > 5) { c.style.opacity = 0; c.style.pointerEvents = 'none'; c.style.transform = `translateX(${Math.sign(o) * w * 4}px) translateZ(-900px)`; return; }
-    const x = o * w * 0.66 + (o ? Math.sign(o) * w * 0.24 : 0), z = -ab * 170, ry = o ? -Math.sign(o) * 32 : 0, sc = o ? 0.86 : 1;
+    // with a big video in the centre, the other cards move out to its sides
+    const half = big ? Math.max(w, $('ytdock').offsetWidth) / 2 : w / 2;
+    const x = o ? Math.sign(o) * (half + w * 0.4 + (ab - 1) * w * 0.66) : 0, z = -ab * 170, ry = o ? -Math.sign(o) * 32 : 0, sc = o ? 0.86 : 1;
     c.style.transform = `translateX(${x}px) translateZ(${z}px) rotateY(${ry}deg) scale(${sc})`;
     c.style.zIndex = 20 - ab;
-    c.style.opacity = ab > 3 ? 0 : 1;
+    c.style.opacity = ab > 3 || (big && !o) ? 0 : 1;
     c.style.pointerEvents = ab > 3 ? 'none' : '';
     c.style.filter = o ? `brightness(${0.75 - ab * 0.1})` : 'none';
     c.classList.toggle('current', !o);
@@ -823,6 +840,7 @@ function updatePlayer() {
   $('npP').hidden = !it?.label;
   if (it?.label) $('npP').textContent = '✂ ' + it.label;
   $('pEdit').hidden = !it?.partId;
+  updateDock();
   $('band').style.display = s && it.label ? '' : 'none';
   if (s) { $('band').style.left = it.start / s.duration * 100 + '%'; $('band').style.width = (it.end - it.start) / s.duration * 100 + '%'; $('tEnd').textContent = fmt(s.duration); }
   $('pShuffle').classList.toggle('on', S.settings.shuffle);
@@ -878,6 +896,11 @@ function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.
 $('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
 $('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
 $('np').onclick = () => go('#/now');
+$('pMini').onclick = () => {
+  if (route.name !== 'now') { poppedOut = false; go('#/now'); return; }
+  poppedOut = !poppedOut;
+  updateDock(); layoutFlow();
+};
 $('qlist').onclick = e => { const r = e.target.closest('[data-i]'); if (r) engine.start(+r.dataset.i); };
 $('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
 $('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };

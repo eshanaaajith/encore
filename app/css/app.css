@@ -311,3 +311,12 @@ body.dragging #dropzone { display: grid; }
 .ytdock { position: fixed; left: 24px; bottom: 132px; z-index: 19; padding: 8px; border-radius: 18px; display: flex; flex-direction: column; gap: 6px; }
 .ytslot { width: 356px; height: 200px; border-radius: 12px; overflow: hidden; background: #000; }
 .ytdock small { color: var(--faint); font-size: 11px; padding: 0 4px; }
+
+/* big YouTube video on Now Playing */
+.ytdock { transition: opacity .3s; }
+.ytdock.big { left: 50%; top: 104px; bottom: auto; transform: translateX(-50%); z-index: 5; padding: 0; gap: 0;
+  width: min(1000px, 62vw, calc((100vh - 290px) * 16 / 9)); aspect-ratio: 16 / 9;
+  background: #000; border: 0; border-radius: 22px; overflow: hidden; backdrop-filter: none; -webkit-backdrop-filter: none;
+  box-shadow: 0 40px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.12); }
+.ytdock.big .ytslot { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; }
+.ytdock.big small { display: none; }
