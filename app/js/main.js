@@ -226,6 +226,7 @@ addEventListener('hashchange', () => {
 
 function render(animate) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
+  document.body.dataset.route = route.name; // phones show the full player only on Now Playing
   const v = $('view');
   const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked };
   if (route.name !== 'now') nowState.flow = null;
@@ -1280,4 +1281,17 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
 
 // for testing in the console
 cached('au:', () => audius.trending()).catch(() => {}); // Search opens with trending already loaded
+// Installable app: the service worker keeps Encore's own files for offline start.
+let installEvt = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('installApp').hidden = false; });
+addEventListener('appinstalled', () => { installEvt = null; $('installApp').hidden = true; toast('Encore is installed'); });
+$('installApp').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('installApp').hidden = true; };
+// Phones: a tap on a song or part row plays it (desktop uses double-click and the hover buttons).
+const narrow = matchMedia('(max-width: 700px)');
+$('view').addEventListener('click', e => {
+  if (!narrow.matches || e.target.closest('button, a, input')) return;
+  const row = e.target.closest('.r[data-i], .r[data-ls]');
+  row?.querySelector('[data-a=play]')?.click();
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(e => console.warn('Service worker not registered', e));
 window.encore = { S, engine, addFiles, playMix };

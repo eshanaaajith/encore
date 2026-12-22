@@ -2,9 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Encore</title>
 <link rel="stylesheet" href="css/app.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icons/favicon-64.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#0d0f13">
+<meta name="description" content="A music player that plays only your favourite parts of songs, crossfaded.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 </head>
 <body>
 <div id="ambient"></div><div class="vignette"></div>
@@ -18,10 +25,19 @@
     <a class="tab" data-r="studio" href="#/studio">Parts Studio</a>
   </div>
   <label class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="q" placeholder="Search songs, artists, parts" autocomplete="off"></label>
+  <button class="mini-pill install" id="installApp" hidden title="Install Encore as an app">Install app</button>
   <button class="ico" id="addMusic" title="Add music"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
 </nav>
 
 <main id="view"></main>
+
+<!-- phones: tabs move to the bottom, like a native music app -->
+<nav class="bottomnav glass" id="bottomnav">
+  <a class="tab" data-r="home" href="#/home"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"/></svg><span>Home</span></a>
+  <a class="tab" data-r="search" href="#/search"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Search</span></a>
+  <a class="tab" data-r="library" href="#/library"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 3v18M10 3v18M15 4l5 16"/></svg><span>Library</span></a>
+  <a class="tab" data-r="studio" href="#/studio"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg><span>Studio</span></a>
+</nav>
 
 <aside class="queue glass" id="queue" hidden>
   <div class="qhead"><h4>Queue</h4><button class="mini-pill" id="qClear" title="Remove everything after the current part">Clear</button></div>
