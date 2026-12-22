@@ -43,11 +43,11 @@ export class Engine extends EventTarget {
 
   isYT(it) { return this.getSong(it.songId)?.provider === 'youtube'; }
   // Everything a voice needs before it can start: decoded audio, or nothing for YouTube.
-  async prepare(it) {
+  async prepare(it, fast = false) {
     const s = this.getSong(it.songId);
     if (!s) throw new Error('Song missing');
     if (s.provider === 'youtube') return null;
-    return this.loadAudio(this.ctx, s, it.start, it.end);
+    return this.loadAudio(this.ctx, s, it.start, it.end, undefined, fast);
   }
 
   setQueue(items, pos = 0) { this.queue = items; return this.start(pos, 0); }
@@ -64,7 +64,7 @@ export class Engine extends EventTarget {
     this.loading = true;
     this.emit();
     let audio;
-    try { audio = await this.prepare(it); }
+    try { audio = await this.prepare(it, true); } // the user is waiting: fast start
     catch (e) {
       if (gen !== this.gen) return;
       this.fail(`Could not play "${it.label || this.getSong(it.songId)?.title || 'this'}": ${e.message}`);
@@ -90,19 +90,22 @@ export class Engine extends EventTarget {
     return { fi: Math.min(fadeIn, len / 2), fo: Math.min(Math.max(it.fadeOut, this.xfade), len / 2) };
   }
 
-  bufferVoice(it, { buf, base }, when, offset, fadeIn, pos, gen) {
+  bufferVoice(it, { buf, base, rest }, when, offset, fadeIn, pos, gen) {
     const c = this.ctx;
     const from = Math.max(0, it.start + offset - base);
-    const len = Math.max(0.05, Math.min(it.end - it.start - offset, buf.duration - from));
-    const src = c.createBufferSource(), g = c.createGain();
+    // With a fast start (`rest`), `buf` holds only the first seconds; the voice is planned for the whole part.
+    const len = Math.max(0.05, rest ? it.end - it.start - offset : Math.min(it.end - it.start - offset, buf.duration - from));
+    let src = c.createBufferSource(), sg = c.createGain();
+    const g = c.createGain();
     src.buffer = buf;
-    src.connect(g).connect(this.master);
+    src.connect(sg).connect(g).connect(this.master);
     const { fi, fo } = this.envelope(it, len, fadeIn);
     g.gain.setValueAtTime(fi > 0 ? 0 : 1, when);
     if (fi > 0) g.gain.linearRampToValueAtTime(1, when + fi);
     g.gain.setValueAtTime(1, when + len - fo);
     g.gain.linearRampToValueAtTime(0, when + len);
-    src.start(when, from, len);
+    const headLen = rest ? Math.max(0.05, Math.min(len, buf.duration - from)) : len;
+    src.start(when, from, headLen);
     const v = {
       kind: 'buffer', when, len, offset, it, pos, gen,
       elapsed: () => Math.min(len, Math.max(0, c.currentTime - when)),
@@ -117,7 +120,48 @@ export class Engine extends EventTarget {
         } catch { /* already stopped */ }
       },
     };
-    src.onended = () => this.ended(v);
+    // Fast start: join each later, longer piece of audio as it arrives, one second before the
+    // current piece runs out, with a 40 ms blend to hide the seam. If a piece is late, the voice
+    // waits for it (shown as loading) and carries on from the same spot instead of ending.
+    const songAt = it.start + offset;
+    let curSg = sg, curEnd = base + buf.duration; // song time where the playing piece ends
+    let pending = !!rest, stalled = false;
+    const onEnd = () => {
+      if (pending && !v.killed && gen === this.gen) { stalled = true; this.loading = true; this.emit(); }
+      else this.ended(v);
+    };
+    src.onended = onEnd;
+    const join = piece => {
+      pending = !!piece.rest;
+      if (v.killed || gen !== this.gen) return;
+      let at = Math.max(c.currentTime + 0.05, when + (curEnd - songAt) - 1);
+      if (stalled) { // the timeline slipped: everything after this point moves later
+        at = c.currentTime + 0.05;
+        when = v.when = at - (curEnd - songAt);
+        const t = c.currentTime, fo = this.envelope(it, len, 0).fo;
+        g.gain.cancelScheduledValues(t);
+        g.gain.setValueAtTime(1, t);
+        g.gain.setValueAtTime(1, when + len - fo);
+        g.gain.linearRampToValueAtTime(0, when + len);
+      }
+      const end = when + len, from2 = songAt + (at - when) - piece.base;
+      if (at < end - 0.1 && from2 >= 0 && from2 < piece.buf.duration) {
+        const s2 = c.createBufferSource(), g2 = c.createGain();
+        s2.buffer = piece.buf;
+        s2.connect(g2).connect(g);
+        g2.gain.setValueAtTime(0, at); g2.gain.linearRampToValueAtTime(1, at + 0.04);
+        if (!stalled) { curSg.gain.setValueAtTime(1, at); curSg.gain.linearRampToValueAtTime(0, at + 0.04); }
+        src.onended = null;
+        try { src.stop(at + 0.06); } catch { /* already stopped */ }
+        s2.start(at, from2, Math.min(end - at, piece.buf.duration - from2));
+        s2.onended = onEnd;
+        src = s2; curSg = g2; curEnd = piece.base + piece.buf.duration;
+      } else if (stalled) { stalled = false; this.loading = false; return this.ended(v); }
+      if (stalled) { stalled = false; this.loading = false; this.emit(); this.replan(); }
+      if (piece.rest) piece.rest.then(join).catch(fail);
+    };
+    const fail = () => { pending = false; if (stalled) { stalled = false; this.loading = false; this.ended(v); } };
+    if (rest) rest.then(join).catch(fail);
     return v;
   }
 

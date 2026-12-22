@@ -8,6 +8,30 @@ const API = 'https://api.audius.co/v1';
 const q = s => encodeURIComponent(s);
 const withApp = path => API + path + (path.includes('?') ? '&' : '?') + 'app_name=' + APP;
 
+// Audius storage nodes sometimes stall without answering; a request that takes too long is given up
+// (and retried by the caller) instead of leaving the player on "Loading…".
+function timedFetch(url, init = {}, ms = 6000) {
+  const t = AbortSignal.timeout(ms);
+  return fetch(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, t]) : t });
+}
+
+// Bytes [from, to] of a ranged response. Some storage nodes ignore Range and send the whole file
+// (200 instead of 206): then read only as far as needed and cancel the rest of the download.
+async function rangeBytes(r, from, to) {
+  if (r.status === 206 || !r.body) return new Uint8Array(await r.arrayBuffer());
+  if (to > 24e6) { r.body.cancel(); throw new Error('this track can only be played from the start'); }
+  const rd = r.body.getReader(), out = new Uint8Array(to + 1);
+  let got = 0;
+  while (got <= to) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    out.set(value.subarray(0, Math.min(value.length, to + 1 - got)), got);
+    got += value.length;
+  }
+  rd.cancel().catch(() => {});
+  return out.subarray(from, Math.min(got, to + 1));
+}
+
 // ------------------------------------------------------------------ Audius
 async function audiusGet(path) {
   const r = await fetch(withApp(path));
@@ -36,21 +60,39 @@ export const audius = {
   },
 };
 
-// Where the MP3 audio starts (after the ID3 tag) and how many bytes per second it uses.
+// Where the MP3 audio starts (after the ID3 tag), how many bytes per second it uses, and the
+// storage node's direct URL. api.audius.co answers every stream request with a redirect that
+// costs 1-2 s, so it's followed once per track and the final URL is reused (for 20 minutes).
 const layout = new Map();
-async function mp3Layout(song) {
-  if (layout.has(song.id)) return layout.get(song.id);
+const FRESH = 20 * 60e3;
+function mp3Layout(song) {
+  const hit = layout.get(song.id);
+  if (hit && performance.now() - hit.at < FRESH) return hit.p;
   const p = (async () => {
-    const url = audius.streamURL(song.trackId);
-    const head = new Uint8Array(await (await fetch(url, { headers: { Range: 'bytes=0-9' } })).arrayBuffer());
+    // One request usually covers the ID3 tag and the first audio frame; a big cover image needs a second.
+    let r, head;
+    for (let i = 0; ; i++) { // two tries: a retry often lands on another storage node
+      try {
+        r = await timedFetch(audius.streamURL(song.trackId), { headers: { Range: 'bytes=0-65535' } }, 5000);
+        if (!r.ok) throw new Error('Audius stream failed: ' + r.status);
+        head = await rangeBytes(r, 0, 65535);
+        break;
+      } catch (e) { if (i) throw e; }
+    }
+    const url = r.url;
     let off = 0;
     if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) off = 10 + ((head[6] << 21) | (head[7] << 14) | (head[8] << 7) | head[9]);
-    const fr = new Uint8Array(await (await fetch(url, { headers: { Range: `bytes=${off}-${off + 3}` } })).arrayBuffer());
-    return { off, bps: frameBitrate(fr) * 125 || 40000 };
+    const fr = off + 4 <= head.length ? head.subarray(off, off + 4)
+      : new Uint8Array(await (await timedFetch(url, { headers: { Range: `bytes=${off}-${off + 3}` } })).arrayBuffer());
+    return { off, bps: frameBitrate(fr) * 125 || 40000, url };
   })();
-  layout.set(song.id, p);
+  layout.set(song.id, { p, at: performance.now() });
   p.catch(() => layout.delete(song.id));
   return p;
+}
+// Start that lookup early (on hover, or when a song is queued) so pressing play skips it.
+export function warm(song) {
+  if (song?.provider === 'audius' && song.streamable !== false) mp3Layout(song).catch(() => {});
 }
 function frameBitrate(b) {
   if (b[0] !== 0xff || (b[1] & 0xe0) !== 0xe0) return 0;
@@ -83,9 +125,10 @@ async function fetchWithProgress(url, onProgress, init) {
 // ------------------------------------------------------------------ decoded audio cache
 // Each entry: Promise<{ buf: AudioBuffer, base: seconds of song time at buffer index 0 }>
 const cache = new Map();
+const done = new Set(); // cache keys whose audio has finished downloading
 const remember = (k, p) => {
   cache.set(k, p);
-  p.catch(() => cache.delete(k));
+  p.then(() => cache.get(k) === p && done.add(k), () => { cache.delete(k); done.delete(k); });
   while (cache.size > 14) cache.delete(cache.keys().next().value);
   return p;
 };
@@ -96,22 +139,67 @@ export const audioCache = {
 };
 
 // Audio covering song time [start, end]. Local files and full downloads decode once; Audius parts fetch a slice.
-export function loadAudio(ctx, song, start = 0, end = song.duration, onProgress) {
+let bg = null; // AbortController for the current fast start's background downloads
+export const FAST_HEAD = 5.5; // seconds of a part fetched first for a fast start
+export function loadAudio(ctx, song, start = 0, end = song.duration, onProgress, fast = false) {
   const full = song.id + '|full';
-  if (cache.has(full)) return cache.get(full);
+  // A full file still downloading isn't worth waiting for when a fast start is possible.
+  if (cache.has(full) && (done.has(full) || !fast || song.provider !== 'audius')) return cache.get(full);
   if (song.provider === 'local') return remember(full, song.blob.arrayBuffer().then(ab => ctx.decodeAudioData(ab)).then(buf => ({ buf, base: 0 })));
   if (song.provider === 'audius') {
+    // Background pieces of the previous fast start are cancelled: only one song downloads at a time.
+    let signal;
+    if (fast) { bg?.abort(); bg = new AbortController(); signal = bg.signal; }
+    const slice = async (a, b, sig) => {
+      const { off, bps, url } = await mp3Layout(song);
+      const s0 = Math.max(0, a), s1 = Math.min(song.duration + 1, b);
+      const range = { headers: { Range: `bytes=${off + Math.floor(s0 * bps)}-${off + Math.ceil(s1 * bps)}` }, signal: sig };
+      const ms = 4000 + (s1 - s0) * bps / 60; // allow ~60 KB/s plus a first-byte wait
+      const b0 = off + Math.floor(s0 * bps), b1 = off + Math.ceil(s1 * bps);
+      const get = async u => {
+        const r = await timedFetch(u, range, ms);
+        if (!r.ok) throw new Error('Audius stream failed: ' + r.status);
+        const bytes = await rangeBytes(r, b0, b1);
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      };
+      let ab;
+      try { ab = await get(url); }
+      catch (e) { // stalled node or expired direct URL: once more through the API
+        if (sig?.aborted) throw e;
+        layout.delete(song.id);
+        ab = await get(audius.streamURL(song.trackId));
+      }
+      return { buf: await ctx.decodeAudioData(ab), base: s0 };
+    };
+    // Fast start: fetch just the first seconds as well, play those right away, and switch to the
+    // rest when it lands. A small range comes back in ~0.5 s; a whole song (~10 MB) can take 30 s.
+    // The pieces download one after another, so the first one gets all the bandwidth.
+    const withHead = later => {
+      if (!(fast && end - start > 9)) return later();
+      const head = slice(start - 1, start + FAST_HEAD);
+      const rest = head.catch(() => {}).then(later);
+      return head.then(h => ({ ...h, rest }), () => rest);
+    };
     const whole = start <= 1 && end >= song.duration - 1;
-    if (whole || onProgress) return remember(full, fetchWithProgress(audius.streamURL(song.trackId), onProgress).then(ab => ctx.decodeAudioData(ab)).then(buf => ({ buf, base: 0 })));
+    if (whole && fast && !onProgress && song.duration > 90) {
+      // A whole song in three steps: the first seconds, then about a minute, then the full file.
+      const fullFile = () => cache.get(full) || remember(full, mp3Layout(song).then(l => fetchWithProgress(l.url, null, { signal }))
+        .then(ab => ctx.decodeAudioData(ab)).then(buf => ({ buf, base: 0 })));
+      // Each piece is a few times longer than the one before, so it arrives before that one runs out.
+      const steps = [25, 90, 240].map(x => start + x).filter(x => x < end - 20);
+      // Long mixes (over 10 minutes) keep coming in 5-minute pieces instead of one huge file.
+      const piece = (i, from) => i < steps.length
+        ? slice(from - 2, steps[i], signal).then(m => ({ ...m, rest: piece(i + 1, steps[i]) }))
+        : song.duration > 600
+          ? slice(from - 2, Math.min(end + 1.5, from + 300), signal).then(m => ({ ...m, rest: from + 300 < end ? piece(i, from + 300) : undefined }))
+          : fullFile();
+      return withHead(() => piece(0, start + FAST_HEAD));
+    }
+    if (whole || onProgress) return withHead(() => remember(full, mp3Layout(song).then(l => l.url, () => audius.streamURL(song.trackId))
+      .then(url => fetchWithProgress(url, onProgress)).then(ab => ctx.decodeAudioData(ab)).then(buf => ({ buf, base: 0 }))));
     const k = `${song.id}|${start.toFixed(1)}-${end.toFixed(1)}`;
-    if (cache.has(k)) return cache.get(k);
-    return remember(k, (async () => {
-      const { off, bps } = await mp3Layout(song);
-      const s0 = Math.max(0, start - 2), s1 = Math.min(song.duration + 1, end + 1.5);
-      const r = await fetch(audius.streamURL(song.trackId), { headers: { Range: `bytes=${off + Math.floor(s0 * bps)}-${off + Math.ceil(s1 * bps)}` } });
-      if (!r.ok) throw new Error('Audius stream failed: ' + r.status);
-      return { buf: await ctx.decodeAudioData(await r.arrayBuffer()), base: s0 };
-    })());
+    if (cache.has(k) && (done.has(k) || !fast)) return cache.get(k);
+    return withHead(() => cache.get(k) || remember(k, slice(start - 2, end + 1.5, signal)));
   }
   return Promise.reject(new Error('No raw audio for ' + song.provider));
 }

@@ -1,7 +1,7 @@
 import { db } from './store.js';
 import { Engine } from './engine.js';
 import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.js';
-import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer } from './sources.js';
+import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
 const S = { songs: [], parts: [], mixes: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
@@ -181,6 +181,8 @@ function playItems(items, startIdx, name, shuffle = S.settings.shuffle) {
   let list = items, pos = startIdx ?? 0;
   if (shuffle) { list = shuffled(items, startIdx != null ? items[startIdx] : null); pos = 0; }
   S.queueName = name;
+  // look up the next few Audius songs' storage addresses now, so crossfades into them are instant
+  for (const it of list.slice(pos, pos + 6)) warm(songById(it.songId));
   engine.setQueue(list, pos);
 }
 function playMix(mix, idx, shuffle) {
@@ -290,7 +292,7 @@ function renderLibrary(v) {
     <div class="seg-tabs"><button data-tab="songs" class="${libTab === 'songs' ? 'on' : ''}">Songs · ${songs.length}</button><button data-tab="parts" class="${libTab === 'parts' ? 'on' : ''}">Parts · ${parts.length}</button><button data-tab="mixes" class="${libTab === 'mixes' ? 'on' : ''}">Mixes · ${S.mixes.length}</button></div>
     ${libTab === 'songs' ? `<div class="rows glass">
       <div class="r head"><span class="idx">#</span><span></span><span>Title</span><span class="hide-sm">Album</span><span class="hide-sm">Parts</span><span>Time</span><span></span></div>
-      ${songs.map((s, i) => { const n = S.parts.filter(p => p.songId === s.id).length; return `<div class="r ${nowKey === 's' + s.id ? 'playing' : ''}" data-i="${i}">
+      ${songs.map((s, i) => { const n = S.parts.filter(p => p.songId === s.id).length; return `<div class="r ${nowKey === 's' + s.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(s.id)}">
         <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div>
         <span class="muted hide-sm">${sourceBadge(s) || esc(s.album)}</span><span class="hide-sm">${n ? `<span class="chip-n">✂ ${n}</span>` : ''}</span><span class="num">${fmt(s.duration)}</span>
         <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button><button class="ico" data-a="del" title="Remove">${I.trash}</button></span></div>`; }).join('') || '<div class="muted-note">No songs match.</div>'}
@@ -325,7 +327,7 @@ function partRows(parts, ctx) {
   const nowKey = engine.now()?.it.key;
   return `<div class="rows glass">
     <div class="r head"><span class="idx">#</span><span></span><span>Part</span><span class="hide-sm">Where in the song</span><span class="hide-sm">From – to</span><span>Length</span><span></span></div>
-    ${parts.map((p, i) => { const s = songById(p.songId); return `<div class="r ${nowKey === 'p' + p.id ? 'playing' : ''}" data-i="${i}" ${ctx === 'mix' ? 'draggable="true"' : ''}>
+    ${parts.map((p, i) => { const s = songById(p.songId); return `<div class="r ${nowKey === 'p' + p.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(p.songId)}" ${ctx === 'mix' ? 'draggable="true"' : ''}>
       <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(p.name)}</b><small>${esc(songTitle(s))} · ${esc(s?.artist || '')}</small></div>
       <span class="hide-sm"><div class="rangebar"><i style="left:${s ? p.start / s.duration * 100 : 0}%;width:${s ? (p.end - p.start) / s.duration * 100 : 0}%"></i></div></span>
       <span class="num hide-sm">${fmt(p.start)} – ${fmt(p.end)}</span><span class="num">${fmt(p.end - p.start)}</span>
@@ -453,8 +455,12 @@ async function addToLibrary(song, quiet) {
 const keep = song => { if (!S.songs.some(x => x.id === song.id)) remote.set(song.id, song); return song; };
 
 // Cards for streamed results (Audius tracks, YouTube videos). data-r indexes `list`.
+// Placeholder cards with a shimmer while Audius answers (it takes about 1.5 s), so the page never jumps.
+const skeletonCards = (n = 6) => `<div class="shelf">${'<div class="card skel"><div class="cover"></div><b></b><small></small></div>'.repeat(n)}</div>`;
+const seen = new Map(); // streamed songs shown on screen, so hovering one can warm it up
 function streamCards(list) {
-  return `<div class="shelf">${list.map((t, i) => { const saved = S.songs.some(x => x.id === t.id); return `<div class="card" data-r="${i}">
+  list.forEach(t => seen.set(t.id, t));
+  return `<div class="shelf">${list.map((t, i) => { const saved = S.songs.some(x => x.id === t.id); return `<div class="card" data-r="${i}" data-warm="${esc(t.id)}">
     <div class="cover" style='${artStyle(t)}'><span class="tag">${t.provider === 'youtube' ? 'YOUTUBE' : 'AUDIUS'}</span><button class="playbtn" data-ra="play" title="Play">${I.play}</button></div>
     <b title="${esc(t.title)}">${esc(t.title)}</b><small>${artistLinks(t.artist)}${t.duration ? ' · ' + fmt(t.duration) : ''}${t.plays > 999 ? ' · ' + Intl.NumberFormat('en', { notation: 'compact' }).format(t.plays) + ' plays' : ''}</small>
     <div class="card-acts"><button class="mini-pill" data-ra="clip">✂ Clip</button><button class="mini-pill" data-ra="save" ${saved ? 'disabled' : ''}>${saved ? '✓ Saved' : '＋ Save'}</button><a class="mini-pill" href="${esc(t.link)}" target="_blank" rel="noopener" title="Open on ${t.provider === 'youtube' ? 'YouTube' : 'Audius'}">↗</a></div></div>`; }).join('')}</div>`;
@@ -497,9 +503,9 @@ function renderSearch(v) {
     ${!raw ? `<div class="paste glass"><b>Clip from YouTube</b><span>Paste a YouTube link in the search bar to play or clip any video.</span></div>` : ''}
     ${ytId ? '<div id="ytRes"><div class="muted-note">Looking up the video…</div></div>' : ''}
     ${artists.length ? `<div class="shelf-h"><h3>Artists</h3></div>${artistCards(artists.slice(0, 6))}` : ''}
-    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, 8).map((s, i) => `<div class="r" data-ls="${i}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play">${I.play}</button><button class="ico" data-a="clip">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, 8).map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play">${I.play}</button><button class="ico" data-a="clip">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
     ${parts.length ? `<div class="shelf-h"><h3>Your parts</h3></div>${partRows(parts.slice(0, 8), 'lib')}<div style="height:30px"></div>` : ''}
-    ${ytId ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes"><div class="muted-note">Loading from Audius…</div></div>`}
+    ${ytId ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes">${skeletonCards()}</div>`}
   </div>`;
   const token = renderSearch.token = {};
   if (ytId) cached('yt:' + ytId, () => youtubeInfo(ytId)).then(t => {
@@ -510,6 +516,7 @@ function renderSearch(v) {
   else cached('au:' + ql, () => ql ? audius.search(raw) : audius.trending()).then(list => {
     if (renderSearch.token !== token || !$('auRes')) return;
     remoteList = list;
+    list.slice(0, 8).forEach(warm); // look up where the top results are stored before anyone clicks
     $('auRes').innerHTML = list.length ? streamCards(list) : '<div class="muted-note">Nothing on Audius for that. Mainstream releases are rarely there; paste a YouTube link instead.</div>';
   }).catch(e => { if ($('auRes')) $('auRes').innerHTML = `<div class="muted-note">Could not reach Audius: ${esc(e.message)}</div>`; });
   v.onclick = e => {
@@ -536,7 +543,7 @@ function renderArtist(v) {
         ${songs.length ? `<button class="pill" data-act="songs">Play all songs</button>` : ''}
         <a class="pill" href="https://www.youtube.com/results?search_query=${encodeURIComponent(name)}" target="_blank" rel="noopener">Find on YouTube ↗</a></div></div></div>
     ${parts.length ? `<div class="shelf-h"><h3>Your favourite parts</h3></div>${partRows(parts, 'lib')}<div style="height:30px"></div>` : ''}
-    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.map((s, i) => `<div class="r" data-ls="${i}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${esc(s.album || '')}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play">${I.play}</button><button class="ico" data-a="clip">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${esc(s.album || '')}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play">${I.play}</button><button class="ico" data-a="clip">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
     <div class="shelf-h" id="auHead"><h3>On Audius</h3></div><div id="auRes"><div class="muted-note">Looking for ${esc(name)} on Audius…</div></div>
     <div class="paste glass"><b>Their famous songs on YouTube?</b><span>Mainstream releases are mostly on YouTube, not Audius. Open “Find on YouTube”, copy a song's link and paste it in the search bar. It will show up here once you save or clip it.</span></div>
   </div>`;
@@ -901,6 +908,11 @@ function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.
 $('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
 $('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
 $('np').onclick = () => go('#/now');
+// Hovering a song starts its lookup, so by the time you click play most of the wait is over.
+$('view').addEventListener('pointerover', e => {
+  const el = e.target.closest('[data-warm]');
+  if (el && !el.warmed) { el.warmed = true; warm(seen.get(el.dataset.warm) || songById(el.dataset.warm)); }
+});
 $('qlist').onclick = e => { const r = e.target.closest('[data-i]'); if (r) engine.start(+r.dataset.i); };
 $('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
 $('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };
@@ -914,7 +926,7 @@ P.track.onpointerdown = e => {
   engine.seek(t);
 };
 let searchT;
-$('q').oninput = () => { clearTimeout(searchT); searchT = setTimeout(() => { if (route.name !== 'search') go('#/search'); else render(); }, 250); };
+$('q').oninput = () => { clearTimeout(searchT); searchT = setTimeout(() => { if (route.name !== 'search') go('#/search'); else render(); }, 140); };
 $('q').onfocus = () => { if (route.name !== 'search' && $('q').value.trim()) go('#/search'); };
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; render(); e.target.blur(); } };
 
@@ -964,4 +976,5 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
 })();
 
 // for testing in the console
+cached('au:', () => audius.trending()).catch(() => {}); // Search opens with trending already loaded
 window.encore = { S, engine, addFiles, playMix };
