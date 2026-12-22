@@ -24,24 +24,20 @@ const yt = {
   },
   release(p) { this.busy.delete(p); updateDock(); },
 };
-// On Now Playing a YouTube part plays big in the centre; "pop out" shrinks it to the corner.
-// Elsewhere it stays in the corner: YouTube's terms don't allow hiding a playing video.
-let poppedOut = false;
+// A YouTube part is only ever shown big, on Now Playing. YouTube's terms don't allow a playing
+// video to be hidden, so leaving Now Playing pauses it and starting one opens Now Playing.
 function updateDock() {
-  const dock = document.getElementById('ytdock'), btn = document.getElementById('pMini');
+  const dock = document.getElementById('ytdock');
   const busy = yt.busy.size > 0, cur = typeof engine !== 'undefined' && engine.cur?.kind === 'youtube' ? engine.cur.player : null;
-  const big = busy && !!cur && route.name === 'now' && !poppedOut;
-  dock.hidden = !busy;
-  dock.classList.toggle('big', big);
-  document.body.classList.toggle('yt-big', big);
+  const show = busy && route.name === 'now';
+  dock.hidden = !show;
+  dock.classList.toggle('big', show);
+  document.body.classList.toggle('yt-big', show && !!cur);
   yt.players.forEach((p, i) => {
     const slot = document.getElementById('ytslot' + i);
     slot.hidden = !yt.busy.has(p);
     slot.style.zIndex = p === cur ? 2 : 1;
   });
-  btn.hidden = !busy;
-  btn.classList.toggle('on', busy && !big);
-  btn.title = big ? 'Pop out the video' : route.name === 'now' ? 'Show the video big' : 'Show the video big on Now Playing';
 }
 const engine = new Engine({ getSong: songById, loadAudio, youtube: yt });
 engine.addEventListener('error', e => toast(e.detail));
@@ -200,7 +196,15 @@ function parseRoute() {
   const id = rawId && decodeURIComponent(rawId);
   return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist'].includes(name) ? name : 'home', id };
 }
-addEventListener('hashchange', () => { route = parseRoute(); leaveStudio(); render(true); });
+addEventListener('hashchange', () => {
+  const was = route.name;
+  route = parseRoute();
+  if (was === 'now' && route.name !== 'now' && engine.playing && engine.cur?.kind === 'youtube') {
+    engine.pause();
+    toast('Paused the YouTube part. Press play to continue it on Now Playing.');
+  }
+  leaveStudio(); render(true);
+});
 
 function render(animate) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
@@ -830,6 +834,7 @@ function bindEmpty(v) { v.onclick = e => { if (e.target.closest('[data-act=add]'
 // ---------------------------------------------------------------- player bar + queue panel
 const P = { track: $('track') };
 function updatePlayer() {
+  if (engine.playing && engine.cur?.kind === 'youtube' && route.name !== 'now') return go('#/now');
   if (route.name === 'now' && !nowState.flow && engine.queue.length) return render();
   const n = engine.now(), it = n?.it, s = it && songById(it.songId);
   $('ppIcon').innerHTML = engine.playing ? '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>' : '<path d="M7 4.5v15l12.5-7.5z"/>';
@@ -896,12 +901,6 @@ function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.
 $('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
 $('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
 $('np').onclick = () => go('#/now');
-$('ytClose').onclick = () => { engine.pause(); toast('Paused. Press play to continue.'); };
-$('pMini').onclick = () => {
-  if (route.name !== 'now') { poppedOut = false; go('#/now'); return; }
-  poppedOut = !poppedOut;
-  updateDock(); layoutFlow();
-};
 $('qlist').onclick = e => { const r = e.target.closest('[data-i]'); if (r) engine.start(+r.dataset.i); };
 $('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
 $('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };
