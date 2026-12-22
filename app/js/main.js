@@ -1,12 +1,12 @@
 import { db } from './store.js';
-import { Engine } from './engine.js';
+import { Engine, EQ_BANDS } from './engine.js';
 import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.js';
 import * as cloud from './cloud.js';
 import { lyricsFor, setLyricsOffset, lineAt } from './lyrics.js';
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { libSort: 'added', xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true }, queueName: '',
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { libSort: 'added', xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true, lyrics: false, autoplay: true, eq: [0, 0, 0, 0, 0] }, queueName: '',
   stats: { v: 1, days: {}, songs: {}, parts: {}, artists: {}, sources: {} } };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
@@ -1502,6 +1502,7 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
   engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; engine.normalize = S.settings.normalize !== false; applyRepeat();
   $('normalize').checked = engine.normalize; $('autoplay').checked = S.settings.autoplay !== false;
   $('pMute').innerHTML = S.settings.volume ? VOL_ON : VOL_OFF;
+  engine.setEq(S.settings.eq || [0, 0, 0, 0, 0]); showEqName();
   $('vol').value = S.settings.volume; $('xfade').value = S.settings.xfade; $('xfadeV').textContent = (+S.settings.xfade).toFixed(1) + 's';
   // streamed songs that were played but never saved still need their details
   for (const h of S.history) if (h.song && !S.songs.some(x => x.id === h.song.id)) remote.set(h.song.id, h.song);
@@ -1893,3 +1894,29 @@ function showShortcuts() {
   m.querySelector('[data-x]').focus();
 }
 $('keysHelp').onclick = showShortcuts;
+
+// ---------------------------------------------------------------- equaliser
+const EQ_PRESETS = { Flat: [0, 0, 0, 0, 0], 'Bass boost': [6, 3, 0, 0, 0], 'Treble boost': [0, 0, 0, 3, 6], Vocal: [-2, -1, 3, 4, 1], Loudness: [5, 1, -1, 1, 4], Acoustic: [3, 1, 1, 2, 2], 'Bass cut': [-6, -2, 0, 0, 0] };
+const eqPreset = g => Object.keys(EQ_PRESETS).find(k => EQ_PRESETS[k].every((x, i) => x === g[i])) || 'Custom';
+function showEqName() { const n = eqPreset(S.settings.eq || [0, 0, 0, 0, 0]); $('eqName').textContent = n === 'Flat' ? '' : '· ' + n; }
+function setEq(g) { S.settings.eq = g.map(x => Math.max(-12, Math.min(12, Math.round(x)))); engine.setEq(S.settings.eq); showEqName(); save(); }
+function showEq() {
+  const m = $('modal'), label = f => f >= 1000 ? f / 1000 + ' kHz' : f + ' Hz';
+  const draw = () => {
+    const g = S.settings.eq, cur = eqPreset(g);
+    m.innerHTML = `<div class="dialog glass eqd" role="dialog" aria-label="Equaliser"><h3>Equaliser</h3>
+      <div class="chips">${Object.keys(EQ_PRESETS).map(k => `<button class="chip ${cur === k ? 'on' : ''}" data-pre="${k}">${k}</button>`).join('')}${cur === 'Custom' ? '<span class="chip on">Custom</span>' : ''}</div>
+      <div class="bands">${EQ_BANDS.map(([f], i) => `<label class="band"><span class="db">${g[i] > 0 ? '+' : ''}${g[i]} dB</span><input type="range" min="-12" max="12" step="1" value="${g[i]}" data-band="${i}" aria-label="${label(f)}" orient="vertical"><span>${label(f)}</span></label>`).join('')}</div>
+      <p class="muted-note">Applies to Audius songs and your own files. YouTube's audio can't be changed by other apps.</p>
+      <div class="btns"><button class="pill solid" data-x>Done</button></div></div>`;
+    m.querySelector('[data-x]').focus();
+  };
+  draw(); m.hidden = false;
+  const close = () => { m.hidden = true; m.innerHTML = ''; removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  addEventListener('keydown', onKey, true);
+  m.onclick = e => { if (e.target === m || e.target.closest('[data-x]')) return close(); const p = e.target.closest('[data-pre]'); if (p) { setEq(EQ_PRESETS[p.dataset.pre]); draw(); } };
+  m.oninput = e => { const b = e.target.closest('[data-band]'); if (!b) return; const g = [...S.settings.eq]; g[+b.dataset.band] = +b.value; setEq(g); b.parentElement.querySelector('.db').textContent = `${g[+b.dataset.band] > 0 ? '+' : ''}${g[+b.dataset.band]} dB`; };
+  m.onchange = e => { if (e.target.closest('[data-band]')) draw(); };
+}
+$('eqBtn').onclick = showEq;

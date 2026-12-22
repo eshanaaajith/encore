@@ -584,3 +584,12 @@ a.alb { color: var(--dim); } a.alb:hover { color: #fff; text-decoration: underli
 .keys .kgrid { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: center; font-size: 13px; color: var(--dim); }
 .keys .kgrid kbd { justify-self: start; }
 .keys h4 { margin: 18px 0 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+
+/* ---------- equaliser ---------- */
+.dialog.eqd { width: min(520px, 94vw); }
+.eqd .chips { margin: 4px 0 18px; }
+.eqd .bands { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; justify-items: center; margin-bottom: 8px; }
+.eqd .band { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--dim); font-size: 11.5px; font-weight: 600; }
+.eqd .band .db { color: #fff; font-variant-numeric: tabular-nums; min-width: 48px; text-align: center; }
+.eqd .band input { writing-mode: vertical-lr; direction: rtl; width: 28px; height: 150px; accent-color: #fff; }
+#eqName { color: #fff; }

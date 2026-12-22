@@ -6,6 +6,7 @@
 //   YouTubeVoice - drives a YouTube IFrame player. No raw audio, so fades are volume ramps and the
 //                  next part starts when this one is `xfade` seconds from its end.
 
+export const EQ_BANDS = [[60, 'lowshelf'], [250, 'peaking'], [1000, 'peaking'], [4000, 'peaking'], [12000, 'highshelf']];
 export class Engine extends EventTarget {
   constructor({ getSong, loadAudio, youtube }) {
     super();
@@ -38,11 +39,15 @@ export class Engine extends EventTarget {
       this.limiter = this._ctx.createDynamicsCompressor();
       this.limiter.threshold.value = -1.5; this.limiter.knee.value = 0; this.limiter.ratio.value = 20;
       this.limiter.attack.value = 0.002; this.limiter.release.value = 0.12;
-      this.master.connect(this.limiter).connect(this._ctx.destination);
+      // Five-band equaliser between the volume and the limiter (all flat = no change).
+      this.eq = EQ_BANDS.map(([f, type]) => { const b = this._ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = 1.1; b.gain.value = this._eq?.[EQ_BANDS.findIndex(x => x[0] === f)] || 0; return b; });
+      this.eq.reduce((a, b) => a.connect(b), this.master).connect(this.limiter).connect(this._ctx.destination);
     }
     return this._ctx;
   }
   get volume() { return this._vol; }
+  // Equaliser gains in dB, one per band.
+  setEq(gains) { this._eq = gains; if (this.eq) this.eq.forEach((b, i) => b.gain.setTargetAtTime(gains[i] || 0, this.ctx.currentTime, 0.05)); }
   set volume(v) { this._vol = v; if (this.master) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
   emit() { this.dispatchEvent(new Event('change')); }
   fail(msg) { this.dispatchEvent(new CustomEvent('error', { detail: msg })); }
