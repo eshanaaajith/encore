@@ -527,3 +527,9 @@ body.yt-big.lyr-on .ytdock.big { left: 6%; transform: none; width: min(900px, 50
 .acct.in:after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: #4ade80; border: 2px solid #111; }
 .acct.in.syncing:after { background: #facc15; }
 .acct.in.error:after { background: #f87171; }
+.card.station .tag { display: inline-flex; align-items: center; gap: 4px; }
+.card.station .tag svg { width: 11px; height: 11px; }
+.shelf-h .mini-pill { display: inline-flex; align-items: center; gap: 6px; }
+#discover .shelf { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(168px, 186px); overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; scroll-snap-type: x proximity; }
+#discover .shelf > .card { scroll-snap-align: start; min-width: 0; }
+.card-acts { flex-wrap: wrap; }

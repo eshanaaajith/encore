@@ -259,6 +259,7 @@ function renderHome(v) {
       <p>Pick a song, drag over the part you love, and save it to a mix. Encore plays just those parts, crossfaded like a DJ set.</p>
       <div class="acts"><a class="pill solid" href="#/studio">Open Parts Studio</a></div></div><div></div></section>`}
     <div id="recentWrap">${recentShelf()}</div>
+    <div id="discover"></div>
     <div class="shelf-h"><h3>Your part mixes</h3></div>
     <div class="shelf">${mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${plural(m.parts.length, 'PART').toUpperCase()}</span><button class="playbtn" data-play-mix="${m.id}">${I.play}</button></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}
       <div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>
@@ -280,6 +281,48 @@ function renderHome(v) {
     else if (t.dataset.act === 'newmix') { const m = await newMix(); if (m) go('#/mix/' + m.id); }
     else if (t.dataset.act === 'shuffle-hero') { playMix(hero, null, true); go('#/now'); }
   };
+  if (S.songs.length) fillDiscover();
+}
+// ---- recommendations on Home: built from what you clip, like and play
+function discoverSeeds() {
+  const count = new Map();
+  for (const p of S.parts) count.set(p.songId, (count.get(p.songId) || 0) + 1);
+  const clipped = [...count].sort((a, b) => b[1] - a[1]).map(([id]) => songById(id)).filter(Boolean);
+  const played = recentItems().map(r => r.song).filter(Boolean);
+  const liked = S.liked.songs.map(songById).filter(Boolean);
+  const out = [], used = new Set();
+  const add = (song, title) => { if (song && !used.has(song.id) && out.length < 3) { used.add(song.id); out.push({ song, title }); } };
+  add(clipped[0], x => `Because you clipped “${x}”`);
+  add(liked[0], x => `Because you liked “${x}”`);
+  add(played[0], x => `More like “${x}”`);
+  add(clipped[1], x => `Because you clipped “${x}”`);
+  add(played[1] || S.songs[0], x => `More like “${x}”`);
+  return out;
+}
+async function fillDiscover() {
+  const box = $('discover'); if (!box) return;
+  const seeds = discoverSeeds(), owned = new Set(S.songs.map(x => x.id));
+  const stations = [...libraryArtists().slice(0, 4).map(a => ({ artist: a.name, art: a.songs[0] })), ...seeds.map(x => ({ song: x.song, art: x.song }))].slice(0, 6);
+  box.innerHTML = seeds.map((x, i) => `<div class="shelf-h"><h3>${esc(x.title(x.song.title.length > 34 ? x.song.title.slice(0, 32) + '…' : x.song.title))}</h3><button class="mini-pill" data-radio-seed="${i}">${I.radio} Start radio</button></div><div data-shelf="${i}">${skeletonCards(6)}</div>`).join('')
+    + (stations.length ? `<div class="shelf-h"><h3>Radio stations for you</h3></div><div class="shelf">${stations.map((x, i) => `<div class="card station" data-station="${i}"><div class="cover ${x.artist ? 'round' : ''}" style='${artStyle(x.art)}'><span class="tag">${I.radio} RADIO</span><button class="playbtn">${I.play}</button></div><b>${esc(x.artist || x.song.title)}</b><small>${x.artist ? 'Artist radio' : esc(x.song.artist)}</small></div>`).join('')}</div>` : '');
+  const lists = [];
+  box.onclick = e => {
+    const st = e.target.closest('[data-station]'); if (st) { const x = stations[+st.dataset.station]; return startRadio(x.artist ? { artist: x.artist } : { song: x.song }); }
+    const rs = e.target.closest('[data-radio-seed]'); if (rs) return startRadio({ song: seeds[+rs.dataset.radioSeed].song });
+    const c = e.target.closest('[data-r]'), sh = e.target.closest('[data-shelf]');
+    if (c && sh && !e.target.closest('a')) { e.stopPropagation(); streamAction(lists[+sh.dataset.shelf]?.[+c.dataset.r], e.target.closest('[data-ra]')?.dataset.ra || 'play'); }
+  };
+  const pools = await Promise.all(seeds.map(x => cached('rec:' + x.song.id, () => radioPool({ song: x.song })).then(r => r.pool, () => [])));
+  if (!box.isConnected) return;
+  const taken = new Set(owned); // each shelf gets different songs
+  seeds.forEach((x, i) => {
+    const el = box.querySelector(`[data-shelf="${i}"]`);
+    const pick = radioMix([], pools[i].filter(t => !taken.has(t.id)), 12);
+    pick.forEach(t => taken.add(t.id));
+    lists[i] = pick;
+    if (pick.length) el.innerHTML = streamCards(pick);
+    else { el.previousElementSibling?.remove(); el.remove(); }
+  });
 }
 function mixLength(m) {
   const ps = m.parts.map(partById).filter(Boolean);
