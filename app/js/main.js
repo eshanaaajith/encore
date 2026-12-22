@@ -4,7 +4,7 @@ import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
 const partById = id => S.parts.find(p => p.id === id);
@@ -49,7 +49,7 @@ const fmt1 = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + (
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 let saveT;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, settings: S.settings }), 150); };
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings }), 150); };
 
 // ---------------------------------------------------------------- icons
 const I = {
@@ -253,6 +253,7 @@ function renderHome(v) {
     ${hero ? heroMix(hero) : `<section class="hero glass"><div><div class="eyebrow">Only the good bits</div><h2>Make your first part mix</h2>
       <p>Pick a song, drag over the part you love, and save it to a mix. Encore plays just those parts, crossfaded like a DJ set.</p>
       <div class="acts"><a class="pill solid" href="#/studio">Open Parts Studio</a></div></div><div></div></section>`}
+    <div id="recentWrap">${recentShelf()}</div>
     <div class="shelf-h"><h3>Your part mixes</h3></div>
     <div class="shelf">${mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${plural(m.parts.length, 'PART').toUpperCase()}</span><button class="playbtn" data-play-mix="${m.id}">${I.play}</button></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}
       <div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>
@@ -261,6 +262,9 @@ function renderHome(v) {
     <div class="shelf">${recent.map((s, i) => `<div class="card" data-play-recent="${i}"><div class="cover" style='${artStyle(s)}'><button class="playbtn">${I.play}</button></div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div>`).join('')}</div>`}
   </div>`;
   v.onclick = async e => {
+    const rc = e.target.closest('[data-recent]');
+    if (rc) { const list = recentItems(), r = list[+rc.dataset.recent]; if (r) { if (!S.songs.some(x => x.id === r.song.id)) keep(r.song); playItems([r.item], 0, 'Recently played', false); } return; }
+    if (e.target.closest('[data-act=clear-recent]')) { S.history = []; save(); return refreshRecent(); }
     const t = e.target.closest('[data-play-mix],[data-mix],[data-act],[data-play-recent],[data-hero-part]');
     if (!t) return;
     if (t.dataset.playMix) { e.stopPropagation(); playMix(mixById(t.dataset.playMix)); go('#/now'); }
@@ -858,6 +862,68 @@ function renderStudio(v) {
 }
 function bindEmpty(v) { v.onclick = e => { if (e.target.closest('[data-act=add]')) $('fileIn').click(); }; }
 
+// ---------------------------------------------------------------- SESSION: queue and position survive closing the app
+let sessT = 0;
+const snapshot = song => { const { blob, peaks, ...rest } = song; return rest; }; // no audio or waveform: just what's needed to show and stream it
+function saveSession() {
+  const q = engine.queue;
+  if (!q.length) return db.set('session', null).catch(() => {});
+  const n = engine.now();
+  // the exact spot also goes to localStorage, which (unlike IndexedDB) finishes even while the page closes
+  try { localStorage.setItem('encore.spot', JSON.stringify({ key: n?.it.key, pos: n?.pos ?? engine.pos, offset: n ? Math.max(0, n.t - n.it.start) : 0, at: Date.now() })); } catch { /* storage off */ }
+  const streamed = [...new Set(q.map(it => it.songId))].filter(id => !S.songs.some(x => x.id === id)).map(id => remote.get(id)).filter(Boolean).map(snapshot);
+  db.set('session', { queue: q, pos: n?.pos ?? engine.pos, offset: n ? Math.max(0, n.t - n.it.start) : 0, name: S.queueName, streamed, at: Date.now() }).catch(() => {});
+}
+async function restoreSession() {
+  const ses = await db.get('session').catch(() => null);
+  if (!ses?.queue?.length) return;
+  for (const song of ses.streamed || []) if (!S.songs.some(x => x.id === song.id)) remote.set(song.id, song);
+  const q = ses.queue.filter(it => songById(it.songId)); // songs removed since then drop out
+  if (!q.length) return;
+  let pos = Math.min(ses.pos ?? 0, q.length - 1), offset = ses.offset || 0;
+  try { // a newer exact spot from the moment the page closed
+    const spot = JSON.parse(localStorage.getItem('encore.spot') || 'null');
+    if (spot && spot.at >= ses.at && q[spot.pos]?.key === spot.key) { pos = spot.pos; offset = spot.offset; }
+  } catch { /* ignore */ }
+  engine.queue = q; engine.pos = pos;
+  engine.paused = { pos, offset: Math.min(offset, Math.max(0, q[pos].end - q[pos].start - 1)) };
+  S.queueName = ses.name || '';
+  warm(songById(q[pos].songId)); // so Play starts quickly
+}
+
+// ---------------------------------------------------------------- RECENTLY PLAYED
+let lastHeard = null;
+function noteHistory() {
+  const it = engine.playing && engine.cur?.it;
+  if (!it || it.key === lastHeard) return;
+  lastHeard = it.key;
+  const entry = it.partId ? { k: 'p', id: it.partId } : { k: 's', id: it.songId };
+  const song = songById(it.songId);
+  if (song && !S.songs.some(x => x.id === song.id)) entry.song = snapshot(song);
+  entry.at = Date.now();
+  S.history = [entry, ...S.history.filter(h => !(h.k === entry.k && h.id === entry.id))].slice(0, 40);
+  save();
+  if (route.name === 'home') refreshRecent();
+}
+function recentItems() {
+  return S.history.map(h => {
+    if (h.k === 'p') { const p = partById(h.id), s = p && songById(p.songId); return p && s && { h, part: p, song: s, item: itemFromPart(p), title: p.name, sub: '✂ ' + s.title }; }
+    const s = songById(h.id); return s && { h, song: s, item: itemFromSong(s), title: s.title, sub: s.artist };
+  }).filter(Boolean).slice(0, 12);
+}
+const ago = t => { const m = (Date.now() - t) / 60000; return m < 1 ? 'just now' : m < 60 ? Math.floor(m) + ' min ago' : m < 1440 ? Math.floor(m / 60) + ' h ago' : Math.floor(m / 1440) + ' d ago'; };
+function recentShelf() {
+  const list = recentItems();
+  if (!list.length) return '';
+  return `<div class="shelf-h"><h3>Recently played</h3>${S.history.length ? '<button class="link-btn" data-act="clear-recent">Clear</button>' : ''}</div>
+    <div class="shelf" id="recentShelf">${list.map((r, i) => `<div class="card" data-recent="${i}" ${r.part ? `data-part="${r.part.id}"` : `data-song="${esc(r.song.id)}"`} data-warm="${esc(r.song.id)}">
+      <div class="cover" style='${artStyle(r.song)}'>${r.part ? '<span class="tag">✂ PART</span>' : ''}<button class="playbtn" title="Play">${I.play}</button></div>
+      <b title="${esc(r.title)}">${esc(r.title)}</b><small>${esc(r.sub)} · ${ago(r.h.at)}</small></div>`).join('')}</div>`;
+}
+function refreshRecent() {
+  const el = $('recentWrap'); if (el) el.innerHTML = recentShelf();
+}
+
 // ---------------------------------------------------------------- LIKED
 const likedSet = k => k === 'p' ? S.liked.parts : S.liked.songs;
 const isLiked = (k, id) => likedSet(k).includes(id);
@@ -1094,6 +1160,10 @@ function tick() {
   requestAnimationFrame(tick);
 }
 engine.addEventListener('change', updatePlayer);
+engine.addEventListener('change', () => { noteHistory(); clearTimeout(sessT); sessT = setTimeout(saveSession, 400); });
+setInterval(() => { if (engine.playing) saveSession(); }, 2000);
+addEventListener('pagehide', saveSession);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveSession(); });
 $('pPlay').onclick = () => { if (!engine.queue.length) { const m = S.mixes.find(x => x.parts.length); if (m) playMix(m); else if (S.songs.length) playSongs(S.songs, 0); return; } engine.toggle(); };
 $('pNext').onclick = () => engine.next();
 $('pPrev').onclick = () => engine.prev();
@@ -1195,11 +1265,14 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
     S.songs = await db.allSongs() || [];
     S.songs.forEach(x => x.provider ??= 'local');
     const saved = await db.get('state');
-    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); Object.assign(S.settings, saved.settings || {}); }
+    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); S.history = saved.history || []; Object.assign(S.settings, saved.settings || {}); }
   } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
   if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
   engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; applyRepeat();
   $('vol').value = S.settings.volume; $('xfade').value = S.settings.xfade; $('xfadeV').textContent = (+S.settings.xfade).toFixed(1) + 's';
+  // streamed songs that were played but never saved still need their details
+  for (const h of S.history) if (h.song && !S.songs.some(x => x.id === h.song.id)) remote.set(h.song.id, h.song);
+  await restoreSession();
   route = parseRoute();
   render(true);
   requestAnimationFrame(tick);

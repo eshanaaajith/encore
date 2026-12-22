@@ -375,3 +375,4 @@ body.dragging #dropzone { display: grid; }
 .ctxmenu button { box-sizing: border-box; min-width: 0; }
 .ctxmenu button > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mixhead .pill { display: inline-flex; align-items: center; white-space: nowrap; }
+.shelf-h .link-btn { color: var(--dim); font-size: 13px; font-weight: 600; } .shelf-h .link-btn:hover { color: #fff; }
