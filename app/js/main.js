@@ -4,7 +4,7 @@ import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
 const partById = id => S.parts.find(p => p.id === id);
@@ -49,10 +49,13 @@ const fmt1 = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + (
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 let saveT;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, settings: S.settings }), 150); };
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, settings: S.settings }), 150); };
 
 // ---------------------------------------------------------------- icons
 const I = {
+  heart: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>',
+  heartFill: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>',
+  more: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>',
   next: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M4 12h7M4 18h7"/><path d="M15 15l4 3-4 3z" fill="currentColor"/></svg>',
   addq: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h12M4 12h12M4 18h7M18 15v6M15 18h6"/></svg>',
   grip: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>',
@@ -209,7 +212,7 @@ let route = { name: 'home' };
 function parseRoute() {
   const [name = 'home', rawId] = location.hash.replace(/^#\/?/, '').split('/');
   const id = rawId && decodeURIComponent(rawId);
-  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist'].includes(name) ? name : 'home', id };
+  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked'].includes(name) ? name : 'home', id };
 }
 addEventListener('hashchange', () => {
   const was = route.name;
@@ -224,7 +227,7 @@ addEventListener('hashchange', () => {
 function render(animate) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
   const v = $('view');
-  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist };
+  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked };
   if (route.name !== 'now') nowState.flow = null;
   updateDock();
   views[route.name](v);
@@ -246,7 +249,7 @@ function renderHome(v) {
   const recent = [...S.songs].sort((a, b) => b.addedAt - a.addedAt).slice(0, 12);
   v.innerHTML = `<div class="page"><h1>${greeting()}</h1>
     ${!S.songs.length ? emptyLibrary() : `
-    ${mixes.length ? `<div class="quick">${mixes.slice(0, 8).map(m => `<div class="q" data-mix="${m.id}"><div class="art">${mixArt(m)}</div><span class="n">${esc(m.name)}</span><button class="playbtn" data-play-mix="${m.id}" title="Play">${I.play}</button></div>`).join('')}</div>` : ''}
+    ${mixes.length ? `<div class="quick">${likedTile()}${mixes.slice(0, 7).map(m => `<div class="q" data-mix="${m.id}"><div class="art">${mixArt(m)}</div><span class="n">${esc(m.name)}</span><button class="playbtn" data-play-mix="${m.id}" title="Play">${I.play}</button></div>`).join('')}</div>` : ''}
     ${hero ? heroMix(hero) : `<section class="hero glass"><div><div class="eyebrow">Only the good bits</div><h2>Make your first part mix</h2>
       <p>Pick a song, drag over the part you love, and save it to a mix. Encore plays just those parts, crossfaded like a DJ set.</p>
       <div class="acts"><a class="pill solid" href="#/studio">Open Parts Studio</a></div></div><div></div></section>`}
@@ -305,11 +308,11 @@ function renderLibrary(v) {
     <div class="seg-tabs"><button data-tab="songs" class="${libTab === 'songs' ? 'on' : ''}">Songs · ${songs.length}</button><button data-tab="parts" class="${libTab === 'parts' ? 'on' : ''}">Parts · ${parts.length}</button><button data-tab="mixes" class="${libTab === 'mixes' ? 'on' : ''}">Mixes · ${S.mixes.length}</button></div>
     ${libTab === 'songs' ? `<div class="rows glass">
       <div class="r head"><span class="idx">#</span><span></span><span>Title</span><span class="hide-sm">Album</span><span class="hide-sm">Parts</span><span>Time</span><span></span></div>
-      ${songs.map((s, i) => { const n = S.parts.filter(p => p.songId === s.id).length; return `<div class="r ${nowKey === 's' + s.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(s.id)}">
+      ${songs.map((s, i) => { const n = S.parts.filter(p => p.songId === s.id).length; return `<div class="r ${nowKey === 's' + s.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}">
         <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div>
         <span class="muted hide-sm">${sourceBadge(s) || esc(s.album)}</span><span class="hide-sm">${n ? `<span class="chip-n">✂ ${n}</span>` : ''}</span><span class="num">${fmt(s.duration)}</span>
-        <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button><button class="ico" data-a="del" title="Remove">${I.trash}</button></span></div>`; }).join('') || '<div class="muted-note">No songs match.</div>'}
-    </div>` : libTab === 'parts' ? partRows(parts, 'lib') : `<div class="shelf">${S.mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${m.parts.length}</span></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}<div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>`}`}
+        <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button>${likeBtn('s', s.id)}<button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button><button class="ico" data-a="del" title="Remove">${I.trash}</button><button class="ico" data-more title="More options">${I.more}</button></span></div>`; }).join('') || '<div class="muted-note">No songs match.</div>'}
+    </div>` : libTab === 'parts' ? partRows(parts, 'lib') : `<div class="shelf">${likedCard()}${S.mixes.map(m => `<div class="card" data-mix="${m.id}"><div class="cover">${mixArt(m)}<span class="tag">✂ ${m.parts.length}</span></div><b>${esc(m.name)}</b><small>${mixLength(m)}</small></div>`).join('')}<div class="card new" data-act="newmix"><div class="cover">+</div><b>New mix</b><small>Start an empty one</small></div></div>`}`}
   </div>`;
   v.onclick = async e => {
     const tab = e.target.closest('[data-tab]');
@@ -341,12 +344,12 @@ function partRows(parts, ctx) {
   const nowKey = engine.now()?.it.key;
   return `<div class="rows glass">
     <div class="r head"><span class="idx">#</span><span></span><span>Part</span><span class="hide-sm">Where in the song</span><span class="hide-sm">From – to</span><span>Length</span><span></span></div>
-    ${parts.map((p, i) => { const s = songById(p.songId); return `<div class="r ${nowKey === 'p' + p.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(p.songId)}" ${ctx === 'mix' ? 'draggable="true"' : ''}>
+    ${parts.map((p, i) => { const s = songById(p.songId); return `<div class="r ${nowKey === 'p' + p.id ? 'playing' : ''}" data-i="${i}" data-warm="${esc(p.songId)}" data-part="${p.id}" ${ctx === 'mix' ? 'draggable="true"' : ''}>
       <span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(p.name)}</b><small>${esc(songTitle(s))} · ${esc(s?.artist || '')}</small></div>
       <span class="hide-sm"><div class="rangebar"><i style="left:${s ? p.start / s.duration * 100 : 0}%;width:${s ? (p.end - p.start) / s.duration * 100 : 0}%"></i></div></span>
       <span class="num hide-sm">${fmt(p.start)} – ${fmt(p.end)}</span><span class="num">${fmt(p.end - p.start)}</span>
-      <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play from here">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="edit" title="Edit in Parts Studio">${I.scissors}</button>
-      <button class="ico" data-a="del" title="${ctx === 'mix' ? 'Remove from this mix' : 'Delete part'}">${ctx === 'mix' ? I.x : I.trash}</button></span></div>`; }).join('') || `<div class="muted-note">${ctx === 'mix' ? 'This mix is empty. Open Parts Studio, clip a part and add it here.' : 'No parts yet. Clip one in Parts Studio.'}</div>`}
+      <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play from here">${I.play}</button>${likeBtn('p', p.id)}<button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="edit" title="Edit in Parts Studio">${I.scissors}</button>
+      <button class="ico" data-a="del" title="${ctx === 'mix' ? 'Remove from this mix' : 'Delete part'}">${ctx === 'mix' ? I.x : I.trash}</button><button class="ico" data-more title="More options">${I.more}</button></span></div>`; }).join('') || `<div class="muted-note">${ctx === 'mix' ? 'This mix is empty. Open Parts Studio, clip a part and add it here.' : 'No parts yet. Clip one in Parts Studio.'}</div>`}
   </div>`;
 }
 async function partRowAction(parts, i, a, mix) {
@@ -374,7 +377,7 @@ function renderMix(v) {
     <div class="mixhead"><div class="cover">${mixArt(m)}</div><div>
       <div class="eyebrow">Part mix</div><h1 data-act="rename" title="Click to rename">${esc(m.name)}</h1><p>${mixLength(m)}</p>
       <div class="acts"><button class="playbtn" data-act="play" title="Play">${I.play}</button><button class="pill" data-act="shuffle">${I.shuffle.replace('<svg', '<svg style="display:inline;vertical-align:-3px;margin-right:6px"')}Shuffle</button>
-      <a class="pill" href="#/studio">✂ Add a part</a><button class="pill danger" data-act="delete">Delete mix</button></div></div></div>
+      <a class="pill" href="#/studio">✂ Add a part</a><button class="pill" data-act="dup">Duplicate</button><button class="pill danger" data-act="delete">Delete mix</button></div></div></div>
     ${partRows(parts, 'mix')}
     ${parts.length > 1 ? '<div class="muted-note" style="margin-top:8px">Drag rows to change the order.</div>' : ''}
   </div>`;
@@ -382,7 +385,8 @@ function renderMix(v) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'play') { playMix(m, 0, false); go('#/now'); }
     else if (act === 'shuffle') { playMix(m, null, true); go('#/now'); }
-    else if (act === 'rename') { const n = await dialog({ title: 'Rename mix', value: m.name, ok: 'Save' }); if (n) { m.name = n; save(); render(); } }
+    else if (act === 'rename') renameMix(m);
+    else if (act === 'dup') { const c = duplicateMix(m); go('#/mix/' + c.id); }
     else if (act === 'delete') { if (await dialog({ title: `Delete "${m.name}"?`, text: 'Your songs and parts stay in your library.', ok: 'Delete', danger: true })) { S.mixes = S.mixes.filter(x => x !== m); save(); go('#/home'); } }
     const row = e.target.closest('.r[data-i]');
     const a = e.target.closest('[data-a]')?.dataset.a;
@@ -519,7 +523,7 @@ function renderSearch(v) {
     ${!raw ? `<div class="paste glass"><b>Clip from YouTube</b><span>Paste a YouTube link in the search bar to play or clip any video.</span></div>` : ''}
     ${ytId ? '<div id="ytRes"><div class="muted-note">Looking up the video…</div></div>' : ''}
     ${artists.length ? `<div class="shelf-h"><h3>Artists</h3></div>${artistCards(artists.slice(0, 6))}` : ''}
-    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, 8).map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, 8).map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
     ${parts.length ? `<div class="shelf-h"><h3>Your parts</h3></div>${partRows(parts.slice(0, 8), 'lib')}<div style="height:30px"></div>` : ''}
     ${ytId ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes">${skeletonCards()}</div>`}
   </div>`;
@@ -559,7 +563,7 @@ function renderArtist(v) {
         ${songs.length ? `<button class="pill" data-act="songs">Play all songs</button>` : ''}
         <a class="pill" href="https://www.youtube.com/results?search_query=${encodeURIComponent(name)}" target="_blank" rel="noopener">Find on YouTube ↗</a></div></div></div>
     ${parts.length ? `<div class="shelf-h"><h3>Your favourite parts</h3></div>${partRows(parts, 'lib')}<div style="height:30px"></div>` : ''}
-    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${esc(s.album || '')}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${esc(s.album || '')}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
     <div class="shelf-h" id="auHead"><h3>On Audius</h3></div><div id="auRes"><div class="muted-note">Looking for ${esc(name)} on Audius…</div></div>
     <div class="paste glass"><b>Their famous songs on YouTube?</b><span>Mainstream releases are mostly on YouTube, not Audius. Open “Find on YouTube”, copy a song's link and paste it in the search bar. It will show up here once you save or clip it.</span></div>
   </div>`;
@@ -854,6 +858,184 @@ function renderStudio(v) {
 }
 function bindEmpty(v) { v.onclick = e => { if (e.target.closest('[data-act=add]')) $('fileIn').click(); }; }
 
+// ---------------------------------------------------------------- LIKED
+const likedSet = k => k === 'p' ? S.liked.parts : S.liked.songs;
+const isLiked = (k, id) => likedSet(k).includes(id);
+const likeBtn = (k, id) => `<button class="ico like ${isLiked(k, id) ? 'on' : ''}" data-like="${k}:${esc(id)}" title="${isLiked(k, id) ? 'Remove from Liked' : 'Add to Liked'}">${isLiked(k, id) ? I.heartFill : I.heart}</button>`;
+const likedCount = () => S.liked.songs.filter(songById).length + S.liked.parts.filter(partById).length;
+const likedArt = '<div class="liked-art">' + I.heartFill.replace('width="18" height="18"', 'width="40%" height="40%"') + '</div>';
+const likedTile = () => `<div class="q" data-go="#/liked"><div class="art">${likedArt}</div><span class="n">Liked</span><button class="playbtn" data-play-liked title="Play">${I.play}</button></div>`;
+const likedCard = () => `<div class="card" data-go="#/liked"><div class="cover">${likedArt}<span class="tag">♥ ${likedCount()}</span></div><b>Liked</b><small>Songs and parts you love</small></div>`;
+async function toggleLike(k, id) {
+  const set = likedSet(k), on = !set.includes(id);
+  if (on && k === 's' && !S.songs.some(x => x.id === id)) { const t = songById(id) || seen.get(id); if (t) await addToLibrary(t, true); }
+  if (on) set.unshift(id); else set.splice(set.indexOf(id), 1);
+  save();
+  toast(on ? 'Added to Liked' : 'Removed from Liked');
+  refreshLikes();
+}
+// update every heart on screen without re-rendering (keeps scroll and hover)
+function refreshLikes() {
+  document.querySelectorAll('[data-like]').forEach(b => {
+    const [k, id] = b.dataset.like.split(/:(.*)/s);
+    const on = isLiked(k, id);
+    b.classList.toggle('on', on); b.innerHTML = on ? I.heartFill : I.heart; b.title = on ? 'Remove from Liked' : 'Add to Liked';
+  });
+  if (route.name === 'liked') render();
+  updatePlayer();
+}
+function likedItems() {
+  const parts = S.liked.parts.map(partById).filter(Boolean), songs = S.liked.songs.map(songById).filter(Boolean);
+  return { parts, songs, items: [...parts.map(itemFromPart), ...songs.map(itemFromSong)] };
+}
+function renderLiked(v) {
+  const { parts, songs, items } = likedItems();
+  v.innerHTML = `<div class="page">
+    <div class="mixhead"><div class="cover">${likedArt}</div><div>
+      <div class="eyebrow">Collection</div><h1>Liked</h1><p>${plural(parts.length, 'part')} · ${plural(songs.length, 'song')}</p>
+      <div class="acts"><button class="playbtn" data-act="play" title="Play" ${items.length ? '' : 'disabled'}>${I.play}</button><button class="pill" data-act="shuffle" ${items.length ? '' : 'disabled'}>${I.shuffle.replace('<svg', '<svg style="display:inline;vertical-align:-3px;margin-right:6px"')}Shuffle</button></div></div></div>
+    ${!items.length ? `<div class="empty glass"><div class="big-ico">${I.heart}</div><h2>Nothing liked yet</h2><p>Tap the ♥ on any song or part, or on the player bar while it plays.</p></div>` : ''}
+    ${parts.length ? `<div class="shelf-h"><h3>Liked parts</h3></div>${partRows(parts, 'liked')}<div style="height:30px"></div>` : ''}
+    ${songs.length ? `<div class="shelf-h"><h3>Liked songs</h3></div><div class="rows glass">${songs.map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="muted hide-sm">${sourceBadge(s) || esc(s.album)}</span><span class="hide-sm"></span><span class="num">${fmt(s.duration)}</span>
+      <span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button>${likeBtn('s', s.id)}<button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-more title="More options">${I.more}</button></span></div>`).join('')}</div>` : ''}
+  </div>`;
+  v.onclick = e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'play') { playItems(items, 0, 'Liked', false); return go('#/now'); }
+    if (act === 'shuffle') { playItems(items, null, 'Liked', true); return go('#/now'); }
+    const lr = e.target.closest('[data-ls]');
+    if (lr) { const a = e.target.closest('[data-a]')?.dataset.a, i = +lr.dataset.ls; if (a === 'play') playItems(items, parts.length + i, 'Liked', false); if (a === 'next' || a === 'queue') queueSongs([songs[i]], a === 'next'); return; }
+    const pr = e.target.closest('.r[data-i]');
+    if (pr) { const a = e.target.closest('[data-a]')?.dataset.a, i = +pr.dataset.i; if (a === 'play') playItems(items, i, 'Liked', false); else partRowAction(parts, i, a, null); }
+  };
+}
+
+// ---------------------------------------------------------------- MIXES: rename, duplicate, add to
+async function renameMix(m) { const n = await dialog({ title: 'Rename mix', value: m.name, ok: 'Save' }); if (n) { m.name = n.trim() || m.name; save(); render(); } }
+function duplicateMix(m) { const c = { id: uid(), name: m.name + ' (copy)', parts: [...m.parts] }; S.mixes.push(c); save(); toast(`Made "${c.name}"`); return c; }
+async function deleteMix(m) {
+  if (!await dialog({ title: `Delete "${m.name}"?`, text: 'Your songs and parts stay in your library.', ok: 'Delete', danger: true })) return;
+  S.mixes = S.mixes.filter(x => x !== m); save();
+  if (route.name === 'mix' && route.id === m.id) go('#/home'); else render();
+}
+// A part goes in as itself; a whole song goes in as a full-length part.
+async function addToMix(m, { part, song }) {
+  if (song) {
+    if (!S.songs.some(x => x.id === song.id)) song = await addToLibrary(song, true);
+    part = S.parts.find(p => p.songId === song.id && p.start <= 0.5 && p.end >= song.duration - 0.5 && p.whole)
+      || (() => { const p = { id: uid(), songId: song.id, name: song.title, start: 0, end: song.duration || 0, fadeIn: 0.5, fadeOut: 1, whole: true, createdAt: Date.now() }; S.parts.push(p); return p; })();
+  }
+  if (m.parts.includes(part.id)) return toast(`Already in ${m.name}`);
+  m.parts.push(part.id); save();
+  toast(`Added to ${m.name}`);
+  if (route.name === 'mix' || route.name === 'home' || route.name === 'library') render();
+}
+function mixPicker(x, y, target) {
+  openMenu(x, y, [
+    { label: 'New mix…', icon: '+', run: async () => { const m = await newMix(); if (m) addToMix(m, target); } },
+    S.mixes.length ? '-' : null,
+    ...S.mixes.map(m => ({ label: m.name, sub: plural(m.parts.length, 'part'), run: () => addToMix(m, target) })),
+  ], 'Add to mix');
+}
+
+// ---------------------------------------------------------------- right-click / ⋯ menu
+function openMenu(x, y, items, title) {
+  closeMenu();
+  const el = document.createElement('div');
+  el.className = 'ctxmenu glass'; el.id = 'ctxmenu'; el.setAttribute('role', 'menu');
+  const list = items.filter(Boolean).filter((it, i, a) => it !== '-' || (i > 0 && i < a.length - 1 && a[i - 1] !== '-'));
+  el.innerHTML = (title ? `<div class="ctx-title">${esc(title)}</div>` : '') + list.map((it, i) => it === '-' ? '<hr>'
+    : `<button role="menuitem" data-mi="${i}" class="${it.danger ? 'danger' : ''}"><span class="mi-ico">${it.icon || ''}</span><span>${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>${it.more ? '<span class="mi-more">›</span>' : ''}</button>`).join('');
+  document.body.appendChild(el);
+  const r = el.getBoundingClientRect();
+  el.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  el.onclick = e => {
+    const b = e.target.closest('[data-mi]'); if (!b) return;
+    const it = list[+b.dataset.mi], br = b.getBoundingClientRect();
+    closeMenu();
+    it.run(br.right - 8, br.top);
+  };
+  el.querySelector('button')?.focus({ preventScroll: true });
+}
+function closeMenu() { document.getElementById('ctxmenu')?.remove(); }
+addEventListener('pointerdown', e => { if (!e.target.closest('#ctxmenu')) closeMenu(); }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+addEventListener('scroll', e => { if (!e.target.closest?.('#ctxmenu')) closeMenu(); }, true);
+addEventListener('resize', closeMenu);
+
+function songMenu(song) {
+  const inLib = S.songs.some(x => x.id === song.id);
+  return [
+    { label: 'Play', icon: I.play, run: () => { keep(song); playSongs([song], 0, song.title); } },
+    { label: 'Play next', icon: I.next, run: () => { keep(song); queueSongs([song], true); } },
+    { label: 'Add to queue', icon: I.addq, run: () => { keep(song); queueSongs([song], false); } },
+    '-',
+    { label: isLiked('s', song.id) ? 'Remove from Liked' : 'Add to Liked', icon: isLiked('s', song.id) ? I.heartFill : I.heart, run: () => toggleLike('s', song.id) },
+    { label: 'Add to mix', icon: '+', more: true, run: (x, y) => mixPicker(x, y, { song }) },
+    { label: 'Clip a part', icon: I.scissors, run: async () => { const t = await addToLibrary(song, true); go('#/studio/' + encodeURIComponent(t.id)); } },
+    !inLib && song.provider !== 'local' ? { label: 'Save to library', icon: '＋', run: async () => { await addToLibrary(song); render(); } } : null,
+    '-',
+    ...splitArtists(song.artist).slice(0, 2).map(a => ({ label: `Go to ${a}`, icon: '◎', run: () => go('#/artist/' + encodeURIComponent(a)) })),
+    song.link ? { label: `Open on ${song.provider === 'youtube' ? 'YouTube' : 'Audius'}`, icon: '↗', run: () => open(song.link, '_blank', 'noopener') } : null,
+    inLib ? { label: 'Remove from library', icon: I.trash, danger: true, run: () => removeSong(song) } : null,
+  ];
+}
+function partMenu(p) {
+  const song = songById(p.songId), mix = route.name === 'mix' ? mixById(route.id) : null;
+  return [
+    { label: 'Play', icon: I.play, run: () => playItems([itemFromPart(p)], 0, p.name, false) },
+    { label: 'Play next', icon: I.next, run: () => queueItems([itemFromPart(p)], true, p.name) },
+    { label: 'Add to queue', icon: I.addq, run: () => queueItems([itemFromPart(p)], false, p.name) },
+    '-',
+    { label: isLiked('p', p.id) ? 'Remove from Liked' : 'Add to Liked', icon: isLiked('p', p.id) ? I.heartFill : I.heart, run: () => toggleLike('p', p.id) },
+    { label: 'Add to mix', icon: '+', more: true, run: (x, y) => mixPicker(x, y, { part: p }) },
+    { label: 'Edit in Parts Studio', icon: I.scissors, run: () => go(`#/studio/${encodeURIComponent(p.songId)}/${p.id}`) },
+    '-',
+    ...(song ? splitArtists(song.artist).slice(0, 2).map(a => ({ label: `Go to ${a}`, icon: '◎', run: () => go('#/artist/' + encodeURIComponent(a)) })) : []),
+    mix ? { label: `Remove from ${mix.name}`, icon: I.x, danger: true, run: () => { const i = mix.parts.indexOf(p.id); if (i >= 0) { mix.parts.splice(i, 1); save(); render(); toast(`Removed from ${mix.name}`); } } } : null,
+  ];
+}
+function mixMenu(m) {
+  const items = () => m.parts.map(partById).filter(Boolean).map(itemFromPart);
+  return [
+    { label: 'Play', icon: I.play, run: () => { playMix(m, 0, false); go('#/now'); } },
+    { label: 'Shuffle', icon: I.shuffle, run: () => { playMix(m, null, true); go('#/now'); } },
+    { label: 'Play next', icon: I.next, run: () => queueItems(items(), true, m.name) },
+    { label: 'Add to queue', icon: I.addq, run: () => queueItems(items(), false, m.name) },
+    '-',
+    { label: 'Rename…', icon: '✎', run: () => renameMix(m) },
+    { label: 'Duplicate', icon: '⧉', run: () => duplicateMix(m) && render() },
+    { label: 'Delete mix…', icon: I.trash, danger: true, run: () => deleteMix(m) },
+  ];
+}
+// what the pointer is on: a part row, a song (row or card), or a mix card
+function menuFor(target) {
+  const pr = target.closest('[data-part]');
+  if (pr) { const p = partById(pr.dataset.part); return p && partMenu(p); }
+  const sr = target.closest('[data-song],[data-warm]');
+  if (sr) { const id = sr.dataset.song || sr.dataset.warm, song = songById(id) || seen.get(id); return song && songMenu(song); }
+  const mx = target.closest('[data-mix],[data-play-mix]');
+  if (mx) { const m = mixById(mx.dataset.mix || mx.dataset.playMix); return m && mixMenu(m); }
+  return null;
+}
+$('view').addEventListener('contextmenu', e => {
+  const items = menuFor(e.target);
+  if (!items) return;
+  e.preventDefault();
+  openMenu(e.clientX, e.clientY, items);
+});
+// ⋯ buttons, hearts and plain links between pages; handled before each page's own click handler
+$('view').addEventListener('click', e => {
+  const more = e.target.closest('[data-more]');
+  if (more) { e.stopPropagation(); const r = more.getBoundingClientRect(), items = menuFor(more); if (items) openMenu(r.left, r.bottom + 4, items); return; }
+  const like = e.target.closest('[data-like]');
+  if (like) { e.stopPropagation(); const [k, id] = like.dataset.like.split(/:(.*)/s); toggleLike(k, id); return; }
+  if (e.target.closest('[data-play-liked]')) { e.stopPropagation(); const { items } = likedItems(); if (items.length) { playItems(items, 0, 'Liked', false); go('#/now'); } else go('#/liked'); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { e.stopPropagation(); go(g.dataset.go); }
+}, true);
+
 // ---------------------------------------------------------------- player bar + queue panel
 const P = { track: $('track') };
 function updatePlayer() {
@@ -868,6 +1050,8 @@ function updatePlayer() {
   $('npP').hidden = !it?.label;
   if (it?.label) $('npP').textContent = '✂ ' + it.label;
   $('pEdit').hidden = !it?.partId;
+  { const k = it?.partId ? 'p' : 's', id = it?.partId || it?.songId, b = $('pLike'), on = !!id && isLiked(k, id);
+    b.hidden = !id; b.dataset.like = id ? k + ':' + id : ''; b.classList.toggle('on', on); b.innerHTML = on ? I.heartFill : I.heart; b.title = on ? 'Remove from Liked' : 'Add to Liked'; }
   updateDock();
   $('band').style.display = s && it.label ? '' : 'none';
   if (s) { $('band').style.left = it.start / s.duration * 100 + '%'; $('band').style.width = (it.end - it.start) / s.duration * 100 + '%'; $('tEnd').textContent = fmt(s.duration); }
@@ -932,6 +1116,7 @@ function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.
 $('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
 $('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
 $('np').onclick = () => go('#/now');
+$('pLike').onclick = () => { const [k, id] = $('pLike').dataset.like.split(/:(.*)/s); if (id) toggleLike(k, id); };
 // Hovering a song starts its lookup, so by the time you click play most of the wait is over.
 $('view').addEventListener('pointerover', e => {
   const el = e.target.closest('[data-warm]');
@@ -1010,7 +1195,7 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
     S.songs = await db.allSongs() || [];
     S.songs.forEach(x => x.provider ??= 'local');
     const saved = await db.get('state');
-    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.settings, saved.settings || {}); }
+    if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); Object.assign(S.settings, saved.settings || {}); }
   } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
   if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
   engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; applyRepeat();

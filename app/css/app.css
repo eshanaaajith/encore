@@ -103,7 +103,7 @@ input[type=range] { accent-color: #fff; }
 .seg-tabs button { padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; background: rgba(255,255,255,.07); color: var(--dim); }
 .seg-tabs button.on { background: #fff; color: #0a0b0d; }
 .rows { border-radius: 20px; padding: 8px; }
-.r { display: grid; grid-template-columns: 30px 44px minmax(0,2fr) minmax(0,1fr) 110px 70px 120px; gap: 14px; align-items: center; padding: 7px 10px; border-radius: 12px; }
+.r { display: grid; grid-template-columns: 30px 44px minmax(0,2fr) minmax(0,1fr) 110px 70px 224px; gap: 14px; align-items: center; padding: 7px 10px; border-radius: 12px; }
 .r:hover { background: rgba(255,255,255,.07); }
 .r.playing b { color: #fff; }
 .r.playing .idx { color: #fff; }
@@ -285,7 +285,7 @@ body.dragging #dropzone { display: grid; }
 @media (max-width: 1050px) {
   .studio { grid-template-columns: 1fr; }
   .hero { grid-template-columns: 1fr; }
-  .r { grid-template-columns: 30px 44px minmax(0,2fr) 70px 110px; }
+  .r { grid-template-columns: 30px 44px minmax(0,2fr) 70px 224px; }
   .r .hide-sm { display: none; }
   .tabs .tab { padding: 8px 10px; }
   .vol { display: none; }
@@ -344,3 +344,34 @@ body.dragging #dropzone { display: grid; }
 .qi.drop { box-shadow: inset 0 2px 0 #fff; }
 .mini-pill.ic { padding: 5px 7px; display: inline-flex; align-items: center; }
 .mini-pill.ic svg { width: 15px; height: 15px; }
+
+/* liked */
+.ico.like.on, .ctl.like.on { color: #ff4d6d; }
+.ctl.like { width: 36px; height: 36px; flex: none; }
+.liked-art { width: 100%; height: 100%; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, #ff4d6d 0%, #7b5cff 100%); }
+.q .art .liked-art { border-radius: inherit; }
+
+/* context menu */
+.ctxmenu { position: fixed; z-index: 100; min-width: 220px; max-width: 300px; max-height: min(480px, 80vh); overflow-y: auto;
+  padding: 6px; border-radius: 14px; background: rgba(28,30,36,.92); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 24px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.1); animation: ctxIn .12s ease-out; }
+@keyframes ctxIn { from { opacity: 0; transform: scale(.97); } }
+.ctxmenu .ctx-title { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); padding: 8px 10px 6px; }
+.ctxmenu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 9px; text-align: left; font-size: 13.5px; color: var(--text, #fff); }
+.ctxmenu button:hover, .ctxmenu button:focus-visible { background: rgba(255,255,255,.1); outline: none; }
+.ctxmenu button.danger { color: #ff6b7a; }
+.ctxmenu button small { display: block; color: var(--dim); font-size: 11.5px; }
+.ctxmenu .mi-ico { width: 18px; display: grid; place-items: center; flex: none; opacity: .85; }
+.ctxmenu .mi-ico svg { width: 16px; height: 16px; }
+.ctxmenu .mi-more { margin-left: auto; color: var(--dim); }
+.ctxmenu hr { border: 0; height: 1px; background: rgba(255,255,255,.1); margin: 5px 4px; }
+/* a liked heart stays visible on its row even when the other actions are hidden */
+.r .acts .ico { width: 30px; height: 30px; }
+.r:not(:hover):not(:focus-within) .acts { opacity: 1; }
+.r:not(:hover):not(:focus-within) .acts .ico:not(.like.on) { opacity: 0; }
+.r .acts .ico { transition: opacity .15s; }
+.ctxmenu { overflow-x: hidden; box-sizing: border-box; }
+.ctxmenu button { box-sizing: border-box; min-width: 0; }
+.ctxmenu button > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mixhead .pill { display: inline-flex; align-items: center; white-space: nowrap; }
