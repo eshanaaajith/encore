@@ -1,6 +1,7 @@
 import { db } from './store.js';
 import { Engine } from './engine.js';
 import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.js';
+import * as cloud from './cloud.js';
 import { lyricsFor, setLyricsOffset, lineAt } from './lyrics.js';
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
@@ -50,7 +51,7 @@ const fmt1 = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + (
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 let saveT;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings }), 150); };
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings }), 150); sync.changed(); };
 
 // ---------------------------------------------------------------- icons
 const I = {
@@ -108,7 +109,7 @@ function toast(msg) {
 function dialog({ title, text = '', value = null, ok = 'OK', danger = false }) {
   return new Promise(res => {
     const m = $('modal');
-    m.innerHTML = `<form class="dialog glass"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${value !== null ? `<input value="${esc(value)}" maxlength="80">` : ''}
+    m.innerHTML = `<form class="dialog glass"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${value !== null ? `<input value="${esc(value)}" maxlength="200">` : ''}
       <div class="btns"><button type="button" class="pill" data-x>Cancel</button><button class="pill solid ${danger ? 'danger' : ''}">${esc(ok)}</button></div></form>`;
     m.hidden = false;
     const f = m.querySelector('form'), inp = f.querySelector('input');
@@ -214,7 +215,7 @@ let route = { name: 'home' };
 function parseRoute() {
   const [name = 'home', rawId] = location.hash.replace(/^#\/?/, '').split('/');
   const id = rawId && decodeURIComponent(rawId);
-  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked'].includes(name) ? name : 'home', id };
+  return { name: ['now', 'home', 'library', 'studio', 'mix', 'search', 'artist', 'liked', 'shared'].includes(name) ? name : 'home', id };
 }
 addEventListener('hashchange', () => {
   const was = route.name;
@@ -230,7 +231,7 @@ function render(animate) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.r === route.name));
   document.body.dataset.route = route.name; // phones show the full player only on Now Playing
   const v = $('view');
-  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked };
+  const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared };
   if (route.name !== 'now') nowState.flow = null;
   updateDock();
   views[route.name](v);
@@ -384,7 +385,7 @@ function renderMix(v) {
     <div class="mixhead"><div class="cover">${mixArt(m)}</div><div>
       <div class="eyebrow">Part mix</div><h1 data-act="rename" title="Click to rename">${esc(m.name)}</h1><p>${mixLength(m)}</p>
       <div class="acts"><button class="playbtn" data-act="play" title="Play">${I.play}</button><button class="pill" data-act="shuffle">${I.shuffle.replace('<svg', '<svg style="display:inline;vertical-align:-3px;margin-right:6px"')}Shuffle</button>
-      <a class="pill" href="#/studio">✂ Add a part</a><button class="pill" data-act="dup">Duplicate</button><button class="pill danger" data-act="delete">Delete mix</button></div></div></div>
+      <a class="pill" href="#/studio">✂ Add a part</a><button class="pill" data-act="share">↗ Share</button><button class="pill" data-act="dup">Duplicate</button><button class="pill danger" data-act="delete">Delete mix</button></div></div></div>
     ${partRows(parts, 'mix')}
     ${parts.length > 1 ? '<div class="muted-note" style="margin-top:8px">Drag rows to change the order.</div>' : ''}
   </div>`;
@@ -393,6 +394,7 @@ function renderMix(v) {
     if (act === 'play') { playMix(m, 0, false); go('#/now'); }
     else if (act === 'shuffle') { playMix(m, null, true); go('#/now'); }
     else if (act === 'rename') renameMix(m);
+    else if (act === 'share') shareMixLink(m);
     else if (act === 'dup') { const c = duplicateMix(m); go('#/mix/' + c.id); }
     else if (act === 'delete') { if (await dialog({ title: `Delete "${m.name}"?`, text: 'Your songs and parts stay in your library.', ok: 'Delete', danger: true })) { S.mixes = S.mixes.filter(x => x !== m); save(); go('#/home'); } }
     const row = e.target.closest('.r[data-i]');
@@ -1173,6 +1175,7 @@ function mixMenu(m) {
     { label: 'Play next', icon: I.next, run: () => queueItems(items(), true, m.name) },
     { label: 'Add to queue', icon: I.addq, run: () => queueItems(items(), false, m.name) },
     '-',
+    { label: 'Share link…', icon: '↗', run: () => shareMixLink(m) },
     { label: 'Rename…', icon: '✎', run: () => renameMix(m) },
     { label: 'Duplicate', icon: '⧉', run: () => duplicateMix(m) && render() },
     { label: 'Delete mix…', icon: I.trash, danger: true, run: () => deleteMix(m) },
@@ -1379,6 +1382,10 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
   // streamed songs that were played but never saved still need their details
   for (const h of S.history) if (h.song && !S.songs.some(x => x.id === h.song.id)) remote.set(h.song.id, h.song);
   await restoreSession();
+  const signIn = await cloud.finishSignIn();
+  if (signIn === 'signed-in') toast('Signed in as ' + cloud.user().email);
+  else if (signIn) toast('Sign-in failed: ' + signIn);
+  acctButton(); sync.start(signIn === 'signed-in');
   route = parseRoute();
   render(true);
   requestAnimationFrame(tick);
@@ -1400,3 +1407,137 @@ $('view').addEventListener('click', e => {
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(e => console.warn('Service worker not registered', e));
 window.encore = { S, engine, addFiles, playMix };
+
+// ---------------------------------------------------------------- account, sync and share links (Supabase)
+// What goes to the cloud: everything but audio. Files added from this device stay here; their parts
+// and mixes still sync and play on any device that also has the file.
+function libraryDoc() {
+  const songs = S.songs.filter(x => x.provider !== 'local').map(({ peaks, ...x }) => x);
+  return { v: 1, songs, parts: S.parts, mixes: S.mixes, liked: S.liked, settings: { ...S.settings, volume: undefined } };
+}
+const byId = (a, b) => { const seen = new Set(a.map(x => x.id)); return [...a, ...b.filter(x => !seen.has(x.id))]; };
+async function applyDoc(d, merge) {
+  for (const x of d.songs || []) if (!S.songs.some(y => y.id === x.id)) { S.songs.push(x); await db.putSong(x).catch(() => {}); }
+  if (merge) { // keep everything from both sides
+    S.parts = byId(S.parts, d.parts || []);
+    S.mixes = byId(S.mixes, d.mixes || []).filter((m, i, all) => !(m.name === 'My Fav Parts' && !m.parts.length && all.some(o => o !== m && o.name === m.name)));
+    S.liked.songs = [...new Set([...S.liked.songs, ...(d.liked?.songs || [])])];
+    S.liked.parts = [...new Set([...S.liked.parts, ...(d.liked?.parts || [])])];
+  } else {
+    S.parts = d.parts || []; S.mixes = d.mixes?.length ? d.mixes : S.mixes;
+    Object.assign(S.liked, d.liked || {});
+    const { volume, ...rest } = d.settings || {}; Object.assign(S.settings, rest);
+  }
+  db.set('state', { parts: S.parts, mixes: S.mixes, liked: S.liked, history: S.history, settings: S.settings });
+}
+const sync = {
+  t: null, busy: false,
+  get at() { return localStorage.getItem('encore.syncedAt') || ''; },
+  set at(v) { localStorage.setItem('encore.syncedAt', v); },
+  get dirty() { return localStorage.getItem('encore.dirty') === '1'; },
+  set dirty(v) { v ? localStorage.setItem('encore.dirty', '1') : localStorage.removeItem('encore.dirty'); },
+  changed() { if (!cloud.user()) return; this.dirty = true; clearTimeout(this.t); this.t = setTimeout(() => this.push(), 2500); },
+  async push() {
+    if (!cloud.user() || this.busy) return;
+    this.busy = true; acctButton('syncing');
+    try { this.at = await cloud.pushLibrary(libraryDoc()); this.dirty = false; acctButton(); }
+    catch (e) { console.warn('sync', e); acctButton('error'); }
+    finally { this.busy = false; }
+  },
+  // On start (and right after signing in): bring this device and the cloud together.
+  async start(firstTime) {
+    if (!cloud.user()) return;
+    acctButton('syncing');
+    try {
+      const row = await cloud.pullLibrary();
+      if (!row) { await this.push(); return; }                                  // first device: upload
+      const newer = row.updated_at > this.at;
+      if (firstTime || (newer && this.dirty)) { await applyDoc(row.data, true); await this.push(); }  // both changed: merge
+      else if (newer) { await applyDoc(row.data, false); this.at = row.updated_at; }         // another device changed it
+      else if (this.dirty) await this.push();
+      acctButton(); render();
+    } catch (e) { console.warn('sync', e); acctButton('error'); }
+  },
+};
+addEventListener('online', () => sync.dirty && sync.push());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cloud.user()) sync.start(false); });
+
+function acctButton(state) {
+  const b = $('acct');
+  if (!cloud.cloudReady) return;
+  b.hidden = false;
+  const u = cloud.user();
+  b.className = 'acct' + (u ? ' in' : '') + (state ? ' ' + state : '');
+  b.textContent = u ? u.email[0].toUpperCase() : 'Sign in';
+  b.title = u ? `${u.email}${state === 'syncing' ? ' · syncing…' : state === 'error' ? ' · sync failed, will retry' : ' · synced'}` : 'Sign in to sync your library and share mixes';
+}
+cloud.onAuth(() => acctButton());
+$('acct').onclick = e => {
+  const u = cloud.user();
+  if (!u) return signInDialog();
+  const r = e.currentTarget.getBoundingClientRect();
+  openMenu(r.right - 220, r.bottom + 6, [
+    { label: 'Sync now', icon: '⟳', run: () => sync.start(false) },
+    { label: 'Sign out', icon: '⎋', run: async () => { await cloud.signOut(); localStorage.removeItem('encore.syncedAt'); sync.dirty = false; toast('Signed out. Your library stays on this device.'); } },
+  ], u.email);
+};
+async function signInDialog() {
+  const email = await dialog({ title: 'Sign in to Encore', text: "We'll email you a sign-in link. No password needed. Your library then syncs to every device you sign in on.", value: '', ok: 'Email me a link' });
+  if (!email) return;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return toast('That email address does not look right');
+  try { await cloud.sendSignInLink(email.trim()); toast('Check your email for the sign-in link'); }
+  catch (e) { toast('Could not send the link: ' + e.message); }
+}
+
+async function shareMixLink(m) {
+  if (!cloud.cloudReady) return toast('Share links need the Encore backend, which is not set up yet');
+  if (!cloud.user()) { toast('Sign in to share mixes'); return signInDialog(); }
+  const parts = m.parts.map(partById).filter(Boolean);
+  const songs = [...new Set(parts.map(p => p.songId))].map(songById).filter(Boolean);
+  const local = songs.filter(x => x.provider === 'local');
+  const ok = parts.filter(p => songById(p.songId)?.provider !== 'local');
+  if (!ok.length) return toast('Only Audius and YouTube parts can be shared; files on your device stay private');
+  try {
+    const id = await cloud.shareMix(m.name, { parts: ok.map(({ id, songId, name, start, end, fadeIn, fadeOut }) => ({ id, songId, name, start, end, fadeIn, fadeOut })), songs: songs.filter(x => x.provider !== 'local').map(({ peaks, ...x }) => x) });
+    const url = cloud.shareUrl(id);
+    await navigator.clipboard?.writeText(url).catch(() => {});
+    await dialog({ title: 'Share link ready', text: `Anyone with this link can play "${m.name}". It's a snapshot: later changes to the mix don't update it.${local.length ? ` ${plural(local.length, 'song')} from files on your device were left out.` : ''}`, value: url, ok: 'Done' });
+  } catch (e) { toast('Could not make a share link: ' + e.message); }
+}
+
+const sharedCache = new Map();
+async function renderShared(v) {
+  const id = route.id;
+  v.innerHTML = `<div class="page"><div class="empty glass"><h2>Opening shared mix…</h2></div></div>`;
+  if (!cloud.cloudReady) { v.innerHTML = `<div class="page"><div class="empty glass"><h2>Shared mixes aren't available</h2><p>This copy of Encore isn't connected to a backend.</p><a class="pill solid" href="#/home">Go to Home</a></div></div>`; return; }
+  let mix = sharedCache.get(id);
+  if (!mix) {
+    try { mix = await cloud.getShared(id); } catch (e) { mix = { error: e.message }; }
+    if (mix) sharedCache.set(id, mix);
+  }
+  if (route.name !== 'shared' || route.id !== id) return;
+  if (!mix || mix.error) { v.innerHTML = `<div class="page"><div class="empty glass"><h2>${mix ? 'Could not open this mix' : 'This link no longer works'}</h2><p>${esc(mix?.error || 'The mix may have been unshared.')}</p><a class="pill solid" href="#/home">Go to Home</a></div></div>`; return; }
+  for (const x of mix.data.songs || []) if (!songById(x.id)) remote.set(x.id, x);
+  const parts = (mix.data.parts || []).filter(p => songById(p.songId));
+  const items = parts.map(itemFromPart).map(it => ({ ...it, key: 'sh' + id + it.key }));
+  const sec = parts.reduce((a, p) => a + p.end - p.start, 0);
+  const cover = songById(parts[0]?.songId);
+  v.innerHTML = `<div class="page">
+    <div class="mixhead"><div class="cover"><div style='width:100%;height:100%;${artStyle(cover)}'></div></div><div>
+      <div class="eyebrow">Shared part mix</div><h1>${esc(mix.name)}</h1><p>${plural(parts.length, 'part')} · ${Math.max(1, Math.round(sec / 60))} min</p>
+      <div class="acts"><button class="playbtn" data-act="play" title="Play">${I.play}</button><button class="pill solid" data-act="keep">＋ Save to my library</button></div></div></div>
+    <div class="rows glass">${parts.map((p, i) => { const sg = songById(p.songId); return `<div class="r" data-i="${i}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(sg)}'></div><div class="tt"><b>${esc(p.name)}</b><small>${esc(sg.title)} · ${esc(sg.artist)}</small></div><span class="hide-sm"></span><span class="hide-sm">${fmt(p.start)} – ${fmt(p.end)}</span><span>${fmt(p.end - p.start)}</span><span><button class="ico" data-a="play" title="Play">${I.play}</button></span></div>`; }).join('')}</div>
+  </div>`;
+  v.onclick = e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'play') { playItems(items, 0, mix.name, false); go('#/now'); }
+    if (act === 'keep') {
+      for (const x of mix.data.songs || []) if (!S.songs.some(y => y.id === x.id)) { S.songs.push(x); remote.delete(x.id); db.putSong(x); }
+      const ids = parts.map(p => { const c = { ...p, id: uid(), createdAt: Date.now() }; S.parts.push(c); return c.id; });
+      const m = { id: uid(), name: mix.name, parts: ids }; S.mixes.push(m); save();
+      toast(`Saved "${m.name}" to your library`); go('#/mix/' + m.id);
+    }
+    const r = e.target.closest('[data-a=play]')?.closest('.r');
+    if (r) { playItems(items, +r.dataset.i, mix.name, false); go('#/now'); }
+  };
+}

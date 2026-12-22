@@ -520,3 +520,10 @@ body.yt-big.lyr-on .ytdock.big { left: 6%; transform: none; width: min(900px, 50
   .lyr-btn { right: 12px; }
   .lyr-body p { font-size: 20px; }
 }
+
+/* ---------- account ---------- */
+.acct { height: 30px; min-width: 30px; padding: 0 12px; border-radius: 999px; background: #fff; color: #000; font-weight: 700; font-size: 12.5px; flex: none; }
+.acct.in { padding: 0; width: 30px; background: linear-gradient(135deg, #60a5fa, #a78bfa); color: #fff; font-size: 13px; position: relative; }
+.acct.in:after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: #4ade80; border: 2px solid #111; }
+.acct.in.syncing:after { background: #facc15; }
+.acct.in.error:after { background: #f87171; }
