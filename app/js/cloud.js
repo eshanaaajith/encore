@@ -1,7 +1,7 @@
 // Encore's backend: Supabase Auth (email sign-in links) and its REST API, with plain fetch.
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
-const URL0 = SUPABASE_URL.replace(/\/+$/, '');
+const URL0 = SUPABASE_URL.replace(/\/(rest|auth)\/v1\/?$/, '').replace(/\/+$/, ''); // accept the URL with or without /rest/v1
 export const cloudReady = !!(URL0 && SUPABASE_KEY);
 const LS = 'encore.auth';
 let sess = null;
