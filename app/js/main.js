@@ -4,7 +4,7 @@ import { analyze, bestPart, coverColor, hashColor, computePeaks } from './media.
 import { audius, audioCache, loadAudio, parseYouTube, youtubeInfo, YouTubePlayer, warm } from './sources.js';
 
 // ---------------------------------------------------------------- state
-const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all' }, queueName: '' };
+const S = { songs: [], parts: [], mixes: [], liked: { songs: [], parts: [] }, history: [], settings: { xfade: 1.5, volume: 0.8, shuffle: false, repeat: 'all', normalize: true }, queueName: '' };
 const remote = new Map();   // streamed songs seen in search results but not saved to the library
 const songById = id => S.songs.find(s => s.id === id) || remote.get(id);
 const partById = id => S.parts.find(p => p.id === id);
@@ -1218,6 +1218,7 @@ $('qlist').addEventListener('dragend', () => { qDrag = null; $('qlist').querySel
 $('vol').oninput = e => { engine.volume = S.settings.volume = +e.target.value; save(); };
 $('xfade').oninput = e => { engine.xfade = S.settings.xfade = +e.target.value; $('xfadeV').textContent = engine.xfade.toFixed(1) + 's'; save(); };
 $('xfade').onchange = () => engine.replan();
+$('normalize').onchange = e => { S.settings.normalize = e.target.checked; engine.setNormalize(e.target.checked); save(); toast(e.target.checked ? 'Evening out volume between parts' : 'Playing parts at their original volume'); };
 P.track.onpointerdown = e => {
   const n = engine.now();
   if (!n) return;
@@ -1269,7 +1270,8 @@ addEventListener('resize', () => { if (route.name === 'studio') st.draw?.(); lay
     if (saved) { S.parts = saved.parts || []; S.mixes = saved.mixes || []; Object.assign(S.liked, saved.liked || {}); S.history = saved.history || []; Object.assign(S.settings, saved.settings || {}); }
   } catch (e) { console.error(e); toast('Could not open saved library: this browser may block storage here.'); }
   if (!S.mixes.length) { S.mixes.push({ id: uid(), name: 'My Fav Parts', parts: [] }); save(); }
-  engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; applyRepeat();
+  engine.xfade = S.settings.xfade; engine.volume = S.settings.volume; engine.normalize = S.settings.normalize !== false; applyRepeat();
+  $('normalize').checked = engine.normalize;
   $('vol').value = S.settings.volume; $('xfade').value = S.settings.xfade; $('xfadeV').textContent = (+S.settings.xfade).toFixed(1) + 's';
   // streamed songs that were played but never saved still need their details
   for (const h of S.history) if (h.song && !S.songs.some(x => x.id === h.song.id)) remote.set(h.song.id, h.song);

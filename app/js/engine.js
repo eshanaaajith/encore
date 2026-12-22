@@ -24,6 +24,8 @@ export class Engine extends EventTarget {
     this.xfade = 1.5;
     this._vol = 0.8;
     this.gen = 0;
+    this.normalize = true;        // even out loudness between parts
+    this.loudness = new Map();    // 'songId|start-end' -> measured loudness (dBFS) and peak
     this.pv = null;               // studio preview
   }
 
@@ -32,7 +34,11 @@ export class Engine extends EventTarget {
       this._ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.master = this._ctx.createGain();
       this.master.gain.value = this._vol;
-      this.master.connect(this._ctx.destination);
+      // A safety limiter after the volume: catches any peak a loudness boost might push over 0 dB.
+      this.limiter = this._ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -1.5; this.limiter.knee.value = 0; this.limiter.ratio.value = 20;
+      this.limiter.attack.value = 0.002; this.limiter.release.value = 0.12;
+      this.master.connect(this.limiter).connect(this._ctx.destination);
     }
     return this._ctx;
   }
@@ -40,6 +46,41 @@ export class Engine extends EventTarget {
   set volume(v) { this._vol = v; if (this.master) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
   emit() { this.dispatchEvent(new Event('change')); }
   fail(msg) { this.dispatchEvent(new CustomEvent('error', { detail: msg })); }
+
+  // ---- loudness normalisation
+  loudKey(it) { return `${it.songId}|${it.start.toFixed(1)}-${it.end.toFixed(1)}`; }
+  // Gated RMS over the part, in 400 ms blocks, ignoring near-silent blocks (like the gating in
+  // broadcast loudness meters), plus the peak. Cached per part once measured on its full audio.
+  measure(buf, from, dur) {
+    const sr = buf.sampleRate, a = Math.max(0, Math.floor(from * sr)), b = Math.min(buf.length, Math.floor((from + dur) * sr));
+    const chans = Array.from({ length: Math.min(2, buf.numberOfChannels) }, (_, i) => buf.getChannelData(i));
+    const block = Math.floor(sr * 0.4), step = 4, energies = [];
+    let peak = 0;
+    for (let s0 = a; s0 + block <= b; s0 += block) {
+      let e = 0, n = 0;
+      for (let i = s0; i < s0 + block; i += step) for (const ch of chans) { const v = ch[i]; e += v * v; n++; const av = v < 0 ? -v : v; if (av > peak) peak = av; }
+      energies.push(e / n);
+    }
+    const loud = energies.filter(e => 10 * Math.log10(e + 1e-12) > -50);
+    if (!loud.length) return null;
+    const mean = loud.reduce((x, y) => x + y, 0) / loud.length;
+    return { db: 10 * Math.log10(mean), peak };
+  }
+  normGain(it, buf, base) {
+    const key = this.loudKey(it), full = base <= it.start + 0.01 && base + buf.duration >= it.end - 0.5;
+    let m = this.loudness.get(key);
+    if (!m) {
+      const from = Math.max(0, it.start - base), dur = Math.min(it.end - it.start, buf.duration - from);
+      m = this.measure(buf, from, dur);
+      if (!m) return 1;
+      if (full) this.loudness.set(key, m);
+    }
+    const TARGET = -14; // dBFS RMS, close to the level streaming services aim for; leaves headroom
+    let gdb = Math.max(-12, Math.min(6, TARGET - m.db));
+    gdb = Math.min(gdb, -20 * Math.log10(m.peak || 1e-6) - 1); // don't push peaks past -1 dB
+    return Math.pow(10, gdb / 20);
+  }
+  setNormalize(on) { this.normalize = on; for (const v of this.voices) v.renorm?.(); }
 
   isYT(it) { return this.getSong(it.songId)?.provider === 'youtube'; }
   // Everything a voice needs before it can start: decoded audio, or nothing for YouTube.
@@ -96,9 +137,18 @@ export class Engine extends EventTarget {
     // With a fast start (`rest`), `buf` holds only the first seconds; the voice is planned for the whole part.
     const len = Math.max(0.05, rest ? it.end - it.start - offset : Math.min(it.end - it.start - offset, buf.duration - from));
     let src = c.createBufferSource(), sg = c.createGain();
-    const g = c.createGain();
+    const g = c.createGain(), ng = c.createGain();
     src.buffer = buf;
-    src.connect(sg).connect(g).connect(this.master);
+    src.connect(sg).connect(g).connect(ng).connect(this.master);
+    // Loudness: measured on the audio this part plays. With a fast start only the first seconds are
+    // here, so the gain is re-measured (and eased) once the rest arrives.
+    const setNorm = (b, b0, ramp) => {
+      const target = this.normalize ? this.normGain(it, b, b0) : 1;
+      ng.gain.cancelScheduledValues(c.currentTime);
+      if (ramp) { ng.gain.setValueAtTime(ng.gain.value, c.currentTime); ng.gain.linearRampToValueAtTime(target, c.currentTime + ramp); }
+      else ng.gain.setValueAtTime(target, 0);
+    };
+    setNorm(buf, base, 0);
     const { fi, fo } = this.envelope(it, len, fadeIn);
     g.gain.setValueAtTime(fi > 0 ? 0 : 1, when);
     if (fi > 0) g.gain.linearRampToValueAtTime(1, when + fi);
@@ -107,7 +157,7 @@ export class Engine extends EventTarget {
     const headLen = rest ? Math.max(0.05, Math.min(len, buf.duration - from)) : len;
     src.start(when, from, headLen);
     const v = {
-      kind: 'buffer', when, len, offset, it, pos, gen,
+      kind: 'buffer', when, len, offset, it, pos, gen, renorm: () => setNorm(src.buffer, curBase(), 0.5),
       elapsed: () => Math.min(len, Math.max(0, c.currentTime - when)),
       kill: f => {
         v.killed = true;
@@ -126,6 +176,7 @@ export class Engine extends EventTarget {
     const songAt = it.start + offset;
     let curSg = sg, curEnd = base + buf.duration; // song time where the playing piece ends
     let pending = !!rest, stalled = false;
+    let base2 = base; const curBase = () => base2;
     const onEnd = () => {
       if (pending && !v.killed && gen === this.gen) { stalled = true; this.loading = true; this.emit(); }
       else this.ended(v);
@@ -155,7 +206,8 @@ export class Engine extends EventTarget {
         try { src.stop(at + 0.06); } catch { /* already stopped */ }
         s2.start(at, from2, Math.min(end - at, piece.buf.duration - from2));
         s2.onended = onEnd;
-        src = s2; curSg = g2; curEnd = piece.base + piece.buf.duration;
+        src = s2; curSg = g2; curEnd = piece.base + piece.buf.duration; base2 = piece.base;
+        if (!this.loudness.has(this.loudKey(it))) setNorm(piece.buf, piece.base, 2);
       } else if (stalled) { stalled = false; this.loading = false; return this.ended(v); }
       if (stalled) { stalled = false; this.loading = false; this.emit(); this.replan(); }
       if (piece.rest) piece.rest.then(join).catch(fail);
