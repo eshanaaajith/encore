@@ -553,7 +553,7 @@ async function showLyrics() {
   const b = $('lyrBody');
   if (d.none) b.innerHTML = lyrMsg(`No lyrics found for “${esc(s.title)}”.<br><small>Instrumentals and many independent tracks have none.</small>`);
   else if (d.synced) b.innerHTML = `<div class="lyr-pad"></div>${d.lines.map((l, i) => `<p data-i="${i}" data-t="${l.t}">${esc(l.text) || '♪'}</p>`).join('')}<div class="lyr-pad"></div><small class="lyr-src">Lyrics: LRCLIB</small>`;
-  else b.innerHTML = `<div class="lyr-msg"><small>These lyrics aren't time-synced.</small></div>${d.plain.split('\n').map(t => `<p class="plain">${esc(t) || '&nbsp;'}</p>`).join('')}<small class="lyr-src">Lyrics: LRCLIB</small>`;
+  else b.innerHTML = `<div class="lyr-msg"><small>${d.original ? `Words from the original, “${esc(d.track)}” by ${esc(d.artist)}. This version's timing may differ.` : "These lyrics aren't time-synced."}</small></div>${d.plain.split('\n').map(t => `<p class="plain">${esc(t) || '&nbsp;'}</p>`).join('')}<small class="lyr-src">Lyrics: LRCLIB</small>`;
   $('lyrOff') && ($('lyrOff').textContent = d.offset ? (d.offset > 0 ? '+' : '') + d.offset + 's' : '');
   document.querySelector('.lyr-sync')?.classList.toggle('hidden', !d.synced);
 }

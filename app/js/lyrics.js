@@ -49,7 +49,7 @@ function pick(list, duration) {
 }
 
 function shape(x) {
-  if (!x) return { none: true, at: Date.now() };
+  if (!x) return { none: true, v: 2, at: Date.now() };
   const lines = parseLRC(x.syncedLyrics);
   return { synced: lines.length > 0, lines, plain: x.plainLyrics || '', track: x.trackName, artist: x.artistName, offset: 0, at: Date.now() };
 }
@@ -59,7 +59,7 @@ export async function lyricsFor(song) {
   if (mem.has(song.id)) return mem.get(song.id);
   const p = (async () => {
     const saved = await db.get('lyrics:' + song.id).catch(() => null);
-    if (saved && !(saved.none && Date.now() - saved.at > RETRY_MISS)) return saved;
+    if (saved && !(saved.none && (saved.v !== 2 || Date.now() - saved.at > RETRY_MISS))) return saved;
     const { track, artist } = clean(song);
     if (!track) return shape(null);
     const d = song.duration > 0 && song.provider !== 'youtube' ? Math.round(song.duration) : 0;
@@ -67,13 +67,32 @@ export async function lyricsFor(song) {
     if (artist && d) hit = await getJSON(`${API}/get?track_name=${encodeURIComponent(track)}&artist_name=${encodeURIComponent(artist)}&duration=${d}`).catch(() => null);
     if (!hit?.syncedLyrics && artist) hit = pick(await getJSON(`${API}/search?track_name=${encodeURIComponent(track)}&artist_name=${encodeURIComponent(artist)}`), d) || hit;
     if (!hit) hit = pick(await getJSON(`${API}/search?q=${encodeURIComponent((artist + ' ' + track).trim())}`), d);
-    const res = shape(hit);
+    let res = shape(hit);
+    if (res.none) res = await original(song, track) || res;
     db.set('lyrics:' + song.id, res).catch(() => {});
     return res;
   })();
   mem.set(song.id, p);
   p.catch(() => mem.delete(song.id));
   return p;
+}
+
+// A remix, cover, sped-up or slowed edit (common on Audius) rarely has its own lyrics, but the
+// original song does. Its timing won't match, so the words are shown unsynced and labelled.
+const VARIANT = /\b(remix|rmx|cover|edit|version|bootleg|flip|sped|slowed|reverb|nightcore|mashup|rework|vip|mix|acoustic|live|instrumental)\b/i;
+const norm = t => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+async function original(song, track) {
+  const raw = song.title || '';
+  if (!VARIANT.test(raw) || /\binstrumental\b/i.test(raw)) return null;
+  const base = track.split(/\s+[-–—]\s+/)[0].trim();
+  if (!base || base.length < 2) return null;
+  const list = await getJSON(`${API}/search?track_name=${encodeURIComponent(base)}`).catch(() => null);
+  const fake = /kidz bop|karaoke|tribute|cover|piano|lullaby|8.?bit|made famous|in the style/i; // re-recordings, not the original
+  const ok = (list || []).filter(x => !x.instrumental && (x.plainLyrics || x.syncedLyrics) && norm(x.trackName) === norm(base));
+  const hit = ok.find(x => !fake.test(x.artistName + ' ' + x.albumName)) || ok[0];
+  if (!hit) return null;
+  const plain = hit.plainLyrics || parseLRC(hit.syncedLyrics).map(l => l.text).join('\n');
+  return { synced: false, lines: [], plain, original: true, track: hit.trackName, artist: hit.artistName, offset: 0, at: Date.now() };
 }
 
 // Nudge the timing (a video often has a longer intro than the album track).
