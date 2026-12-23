@@ -1530,7 +1530,7 @@ $('view').addEventListener('click', e => {
   const row = e.target.closest('.r[data-i], .r[data-ls]');
   row?.querySelector('[data-a=play]')?.click();
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(e => console.warn('Service worker not registered', e));
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(e => console.warn('Service worker not registered', e));
 window.encore = { S, engine, addFiles, playMix };
 
 // ---------------------------------------------------------------- account, sync and share links (Supabase)

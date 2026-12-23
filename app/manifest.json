@@ -3,8 +3,8 @@
   "short_name": "Encore",
   "description": "A music player that plays only your favourite parts of songs, crossfaded.",
   "id": "/",
-  "start_url": "/#/home",
-  "scope": "/",
+  "start_url": "./#/home",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#0d0f13",
   "theme_color": "#0d0f13",
@@ -16,7 +16,7 @@
     { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Parts Studio", "url": "/#/studio", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Liked", "url": "/#/liked", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Parts Studio", "url": "./#/studio", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Liked", "url": "./#/liked", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
   ]
 }
