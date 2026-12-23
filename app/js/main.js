@@ -235,7 +235,6 @@ function render(animate) {
   const v = $('view');
   const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared, wrapped: renderWrapped, album: renderAlbum };
   if (route.name !== 'now') nowState.flow = null;
-  v.onscroll = null; document.body.style.setProperty('--np-scroll', (route.name === 'now' ? v.scrollTop : 0) + 'px');
   updateDock();
   views[route.name](v);
   if (animate) { v.firstElementChild?.classList.add('view-enter'); v.scrollTop = 0; }
@@ -519,21 +518,13 @@ function renderNow(v) {
   v.innerHTML = `<div class="stage ${S.settings.lyrics ? 'lyr' : ''}" id="stage"><div class="np-label">${esc(S.queueName)}</div><div class="flow" id="flow"></div>
     <button class="pill lyr-btn ${S.settings.lyrics ? 'on' : ''}" data-a="lyrics" title="Show synced lyrics">${I.mic} Lyrics</button>
     ${S.settings.lyrics ? `<div class="lyrics glass" id="lyrics"><div class="lyr-head"><b>Lyrics</b><span class="lyr-sync" title="Adjust if the lyrics run early or late"><button data-lo="-0.5">−0.5s</button><span id="lyrOff"></span><button data-lo="0.5">+0.5s</button></span></div><div class="lyr-body" id="lyrBody"></div></div>` : ''}
-    <button class="arrow l glass" data-a="prev" title="Previous">${I.left}</button><button class="arrow r glass" data-a="next" title="Next">${I.right}</button>
-    <button class="np-down" data-a="down" title="Up next and song details">Up next ⌄</button></div>
-    <div class="np-more" id="npMore"></div>`;
-  nowState.flow = $('flow'); nowState.moreKey = null;
-  v.onscroll = () => document.body.style.setProperty('--np-scroll', v.scrollTop + 'px');
+    <button class="arrow l glass" data-a="prev" title="Previous">${I.left}</button><button class="arrow r glass" data-a="next" title="Next">${I.right}</button></div>`;
+  nowState.flow = $('flow');
   nowState.queue = null;
   v.onclick = e => {
     const a = e.target.closest('[data-a]')?.dataset.a;
     if (a === 'prev') engine.prev();
     if (a === 'next') engine.next();
-    if (a === 'down') return v.scrollTo({ top: $('npMore').offsetTop - 12, behavior: 'smooth' });
-    if (a === 'clip') return go('#/studio/' + e.target.closest('[data-a]').dataset.id);
-    if (a === 'radio') { const so = songById(e.target.closest('[data-a]').dataset.id); return so && startRadio({ song: so }); }
-    const up = e.target.closest('[data-up]');
-    if (up) return engine.start(+up.dataset.up);
     if (a === 'lyrics') { S.settings.lyrics = !S.settings.lyrics; save(); lyr.songId = null; return render(); }
     const lo = e.target.closest('[data-lo]');
     if (lo) return nudgeLyrics(+lo.dataset.lo);
@@ -544,27 +535,6 @@ function renderNow(v) {
   };
   layoutFlow();
   if (S.settings.lyrics) showLyrics();
-}
-// Below the cover view: what's next and facts about the song playing.
-function fillNowMore() {
-  const box = $('npMore'), n = engine.now();
-  if (!box || !n) return;
-  const q = engine.queue, pos = n.pos, s = songById(n.it.songId);
-  const key = `${pos}|${q.length}|${n.it.key}|${q === nowState.queue}`;
-  if (nowState.moreKey === key) return;
-  nowState.moreKey = key;
-  const next = q.map((it, i) => [it, i]).slice(pos + 1, pos + 11);
-  const made = s ? S.parts.filter(p => p.songId === s.id).length : 0;
-  const facts = s ? [['Artist', esc(s.artist || 'Unknown')], s.album && ['Album', esc(s.album)], s.genre && ['Genre', esc(s.genre)],
-    ['Length', fmt(s.duration)], n.it.label && ['Playing', `✂ ${esc(n.it.label)} · ${fmt(n.it.start)}–${fmt(n.it.end)}`],
-    ['Parts made', made ? plural(made, 'part') : 'None yet'], ['Source', sourceBadge(s) || 'Your files']].filter(Boolean) : [];
-  box.innerHTML = `<section class="glass np-card"><h3>Up next${S.queueName ? ` <small>· ${esc(S.queueName)}</small>` : ''}</h3>
-    ${next.length ? next.map(([it, i]) => { const so = songById(it.songId); return `<div class="np-row" data-up="${i}"><div class="art" style='${artStyle(so)}'></div><div><b>${esc(songTitle(so))}</b><small>${it.label ? '✂ ' + esc(it.label) + ' · ' : ''}${esc(so?.artist || '')}</small></div><span class="num">${fmt((it.end > it.start ? it.end - it.start : so?.duration) || 0)}</span></div>`; }).join('')
-      : '<div class="muted-note">Nothing after this one.</div>'}
-    ${q.length - pos - 1 > next.length ? `<div class="muted-note">and ${plural(q.length - pos - 1 - next.length, 'more')}</div>` : ''}</section>
-  ${s ? `<section class="glass np-card"><h3>About this song</h3><div class="np-about"><div class="art" style='${artStyle(s)}'></div><div><b>${esc(songTitle(s))}</b><small>${esc(s.artist || '')}</small></div></div>
-    <dl>${facts.map(([k, x]) => `<dt>${k}</dt><dd>${x}</dd>`).join('')}</dl>
-    <div class="acts"><button class="pill" data-a="clip" data-id="${esc(s.id)}">${I.scissors} Clip a part</button><button class="pill" data-a="radio" data-id="${esc(s.id)}">${I.radio} Start radio</button></div></section>` : ''}`;
 }
 // ---- synced lyrics on Now Playing
 const lyr = { songId: null, data: null, idx: -2, itKey: null };
@@ -620,7 +590,6 @@ function seekToLine(t) {
 function layoutFlow() {
   const flow = nowState.flow;
   if (!flow) return;
-  fillNowMore();
   const q = engine.queue, cur = engine.now()?.pos ?? 0;
   if (nowState.queue !== q) {
     nowState.queue = q;

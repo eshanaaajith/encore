@@ -1,7 +1,7 @@
 // Encore service worker: keeps the app's own files (HTML, CSS, JS, icons) so Encore opens offline
 // and can be installed. Network first, so a new version is picked up as soon as it's online;
 // the saved copy is only used when the network fails. Music and API calls are never touched.
-const CACHE = 'encore-shell-v7';
+const CACHE = 'encore-shell-v6';
 const SHELL = ['./', './index.html', './css/app.css', './js/main.js', './js/engine.js', './js/sources.js', './js/media.js', './js/store.js', './js/lyrics.js', './js/cloud.js', './js/config.js',
   './manifest.json', './icons/icon-192.png', './icons/icon-512.png', './icons/favicon-64.png'];
 
