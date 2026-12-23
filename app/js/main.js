@@ -681,7 +681,7 @@ function streamCards(list) {
   return `<div class="shelf">${list.map((t, i) => { const saved = S.songs.some(x => x.id === t.id); return `<div class="card" data-r="${i}" data-warm="${esc(t.id)}">
     <div class="cover" style='${artStyle(t)}'><span class="tag">${t.provider === 'youtube' ? 'YOUTUBE' : 'AUDIUS'}</span><button class="playbtn" data-ra="play" title="Play">${I.play}</button></div>
     <b title="${esc(t.title)}">${esc(t.title)}</b><small>${artistLinks(t.artist)}${t.duration ? ' · ' + fmt(t.duration) : ''}${t.plays > 999 ? ' · ' + Intl.NumberFormat('en', { notation: 'compact' }).format(t.plays) + ' plays' : ''}</small>
-    <div class="card-acts"><button class="mini-pill" data-ra="clip">✂ Clip</button><button class="mini-pill ic" data-ra="next" title="Play next">${I.next}</button><button class="mini-pill ic" data-ra="queue" title="Add to queue">${I.addq}</button><button class="mini-pill" data-ra="save" ${saved ? 'disabled' : ''}>${saved ? '✓ Saved' : '＋ Save'}</button><a class="mini-pill" href="${esc(t.link)}" target="_blank" rel="noopener" title="Open on ${t.provider === 'youtube' ? 'YouTube' : 'Audius'}">↗</a></div></div>`; }).join('')}</div>`;
+    <div class="card-acts"><button class="mini-pill" data-ra="clip">✂ Clip</button><button class="mini-pill ic" data-ra="next" title="Play next">${I.next}</button><button class="mini-pill ic" data-ra="queue" title="Add to queue">${I.addq}</button><button class="mini-pill" data-ra="save" ${saved ? 'disabled' : ''}>${saved ? '✓ Saved' : '＋ Save'}</button></div></div>`; }).join('')}</div>`;
 }
 async function streamAction(t, a) {
   if (!t || !a) return;
@@ -735,7 +735,7 @@ function renderSearch(v) {
     ${songs.length && show('songs') ? `<div class="shelf-h"><h3>In your library</h3></div><div class="rows glass" style="margin-bottom:30px">${songs.slice(0, searchFilter === 'songs' ? 200 : 8).map((s, i) => `<div class="r" data-ls="${i}" data-warm="${esc(s.id)}" data-song="${esc(s.id)}"><span class="idx">${i + 1}</span><div class="art" style='${artStyle(s)}'></div><div><b>${esc(s.title)}</b><small>${artistLinks(s.artist)}</small></div><span class="hide-sm">${sourceBadge(s)}</span><span></span><span class="num">${fmt(s.duration)}</span><span class="acts" style="display:flex"><button class="ico" data-a="play" title="Play">${I.play}</button><button class="ico" data-a="next" title="Play next">${I.next}</button><button class="ico" data-a="queue" title="Add to queue">${I.addq}</button><button class="ico" data-a="clip" title="Clip a part">${I.scissors}</button></span></div>`).join('')}</div>` : ''}
     ${parts.length && show('parts') ? `<div class="shelf-h"><h3>Your parts</h3></div>${partRows(parts.slice(0, searchFilter === 'parts' ? 200 : 8), 'lib')}<div style="height:30px"></div>` : ''}
     ${raw && !ytId && searchFilter !== 'all' && searchFilter !== 'audius' && !{ songs, parts, artists }[searchFilter].length ? `<div class="muted-note" style="margin-bottom:20px">No ${searchFilter} in your library match “${esc(raw)}”.</div>` : ''}
-    ${ytId || !show('audius') ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><a href="https://audius.co" target="_blank" rel="noopener">Free, full tracks from independent artists ↗</a></div><div id="auRes">${skeletonCards()}</div>`}
+    ${ytId || !show('audius') ? '' : `<div class="shelf-h"><h3>${raw ? 'On Audius' : 'Trending on Audius'}</h3><small>Free, full tracks from independent artists</small></div><div id="auRes">${skeletonCards()}</div>`}
   </div>`;
   const token = renderSearch.token = {};
   if (ytId) cached('yt:' + ytId, () => youtubeInfo(ytId)).then(t => {
@@ -787,7 +787,7 @@ function renderArtist(v) {
     if (profile?.tracks.length) {
       remoteList = profile.tracks;
       if (!songs.length && profile.photo) v.querySelector('.mixhead .cover').style.cssText = `background:url("${profile.photo}") center/cover, rgba(255,255,255,.08)`;
-      v.querySelector('#auHead').innerHTML = `<h3>Most played on Audius</h3><a href="${esc(profile.link)}" target="_blank" rel="noopener">${profile.followers.toLocaleString()} followers · open profile ↗</a>`;
+      v.querySelector('#auHead').innerHTML = `<h3>Most played on Audius</h3><small>${profile.followers.toLocaleString()} followers</small>`;
       $('auRes').innerHTML = streamCards(remoteList);
       return;
     }
@@ -830,8 +830,8 @@ function loadStudio(songId, partId) {
 }
 
 const FLAT = new Float32Array(300).fill(0.35);
-const sourceBadge = s => s?.provider === 'audius' ? `<a class="src au" href="${esc(s.link)}" target="_blank" rel="noopener">Audius ↗</a>`
-  : s?.provider === 'youtube' ? `<a class="src yt" href="${esc(s.link)}" target="_blank" rel="noopener">YouTube ↗</a>` : '';
+const sourceBadge = s => s?.provider === 'audius' ? `<span class="src au">Audius</span>`
+  : s?.provider === 'youtube' ? `<span class="src yt">YouTube</span>` : '';
 // "A, B & C feat. D" -> ["A", "B", "C", "D"]
 const splitArtists = a => String(a || '').split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\/)\s*/i).map(x => x.trim()).filter(Boolean);
 const artistLinks = a => splitArtists(a).map(n => `<a class="artist-link" href="#/artist/${encodeURIComponent(n)}">${esc(n)}</a>`).join(', ') || esc(a);
@@ -1295,7 +1295,6 @@ function songMenu(song) {
     !inLib && song.provider !== 'local' ? { label: 'Save to library', icon: '＋', run: async () => { await addToLibrary(song); render(); } } : null,
     '-',
     ...splitArtists(song.artist).slice(0, 2).map(a => ({ label: `Go to ${a}`, icon: '◎', run: () => go('#/artist/' + encodeURIComponent(a)) })),
-    song.link ? { label: `Open on ${song.provider === 'youtube' ? 'YouTube' : 'Audius'}`, icon: '↗', run: () => open(song.link, '_blank', 'noopener') } : null,
     inLib ? { label: 'Remove from library', icon: I.trash, danger: true, run: () => removeSong(song) } : null,
   ];
 }

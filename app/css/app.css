@@ -76,7 +76,7 @@ input[type=range] { accent-color: #fff; }
 
 .shelf-h { display: flex; justify-content: space-between; align-items: baseline; margin: 0 0 10px; }
 .shelf-h h3 { font-size: 22px; letter-spacing: -.4px; margin: 0; }
-.shelf-h a { color: var(--dim); font-size: 13px; font-weight: 600; }
+.shelf-h a, .shelf-h small { color: var(--dim); font-size: 13px; font-weight: 600; }
 .shelf-h a:hover { color: #fff; }
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; margin: 0 -12px 30px; }
 .card { padding: 12px; border-radius: 16px; cursor: pointer; transition: background .2s; min-width: 0; }
@@ -297,7 +297,7 @@ body.dragging #dropzone { display: grid; }
 .artist-link { color: inherit; }
 .artist-link:hover { color: #fff; text-decoration: underline; }
 .src { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.1); color: var(--dim); vertical-align: 1px; }
-.src:hover { color: #fff; background: rgba(255,255,255,.18); }
+a.src:hover { color: #fff; background: rgba(255,255,255,.18); }
 .card-acts { display: flex; gap: 4px; margin-top: 8px; }
 .mini-pill { white-space: nowrap; padding: 5px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.1); color: var(--dim); }
 .mini-pill:hover { color: #fff; background: rgba(255,255,255,.15); }
