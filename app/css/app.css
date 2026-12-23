@@ -130,7 +130,9 @@ input[type=range] { accent-color: #fff; }
 /* ---------- now playing (coverflow) ---------- */
 .stage { position: absolute; inset: 0; display: grid; place-items: center; perspective: 1400px; overflow: hidden; }
 .np-label { position: absolute; top: 8px; left: 0; right: 0; text-align: center; color: var(--faint); font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
-.flow { position: relative; width: min(300px, 32vh); aspect-ratio: 3/4; transform-style: preserve-3d; }
+.flow { position: relative; width: min(300px, 32vh); aspect-ratio: 3/4; transform-style: preserve-3d; translate: var(--drag, 0px) 0; transition: translate .35s var(--ease); }
+.flow.dragging { transition: none; }
+.stage { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .fc { position: absolute; inset: 0; border-radius: 22px; overflow: hidden; cursor: pointer;
   transition: transform 650ms var(--ease), opacity 650ms, filter 650ms;
   box-shadow: 0 40px 80px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.12); }

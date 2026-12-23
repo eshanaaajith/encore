@@ -535,6 +535,44 @@ function renderNow(v) {
   };
   layoutFlow();
   if (S.settings.lyrics) showLyrics();
+  slideFlow($('stage'));
+}
+// Slide between songs: swipe or drag the covers sideways, or scroll (trackpad sideways, or the mouse wheel).
+function slideFlow(stage) {
+  const flow = $('flow');
+  if (!stage || !flow) return;
+  const jump = steps => { const pos = engine.now()?.pos ?? 0, to = Math.max(0, Math.min(engine.queue.length - 1, pos + steps)); if (to !== pos) engine.start(to); };
+  const STEP = () => Math.max(120, flow.clientWidth * 0.55); // drag distance that moves one song
+  let acc = 0, quietAt = 0, resetT;
+  stage.addEventListener('wheel', e => {
+    if (e.target.closest('.lyrics') || e.ctrlKey) return; // the lyrics panel scrolls normally; ctrl+wheel is zoom
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    e.preventDefault();
+    if (performance.now() < quietAt) return; // one song per gesture: wait for a trackpad's momentum to finish
+    acc += d; clearTimeout(resetT); resetT = setTimeout(() => acc = 0, 220);
+    if (Math.abs(acc) > 60) { jump(Math.sign(acc)); acc = 0; quietAt = performance.now() + 450; }
+  }, { passive: false });
+  let drag = null;
+  stage.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('button, .lyrics, a')) return;
+    drag = { x: e.clientX, y: e.clientY, dx: 0, id: e.pointerId, moved: false };
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(drag.dx) > 8 && Math.abs(drag.dx) > Math.abs(e.clientY - drag.y)) { drag.moved = true; try { stage.setPointerCapture(e.pointerId); } catch {} flow.classList.add('dragging'); }
+    if (drag.moved) flow.style.setProperty('--drag', drag.dx * 0.6 + 'px');
+  });
+  const end = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { dx, moved } = drag; drag = null;
+    flow.classList.remove('dragging'); flow.style.setProperty('--drag', '0px');
+    if (!moved) return;
+    stage.addEventListener('click', ev => ev.stopPropagation(), { capture: true, once: true }); // a drag is not a click on a cover
+    if (Math.abs(dx) > 50) jump(-Math.sign(dx) * Math.max(1, Math.round(Math.abs(dx) / STEP())));
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
 }
 // ---- synced lyrics on Now Playing
 const lyr = { songId: null, data: null, idx: -2, itKey: null };
