@@ -127,6 +127,7 @@ function dialog({ title, text = '', value = null, ok = 'OK', danger = false }) {
 
 // ---------------------------------------------------------------- library: adding songs
 async function addFiles(files) {
+  if (needSignIn('your library')) return;
   const audio = [...files].filter(f => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|wav|flac|ogg|opus|webm)$/i.test(f.name));
   if (!audio.length) return toast('Those files are not audio');
   let added = 0, failed = 0;
@@ -153,7 +154,7 @@ async function addFiles(files) {
   render();
 }
 $('fileIn').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
-$('addMusic').onclick = () => $('fileIn').click();
+$('addMusic').onclick = () => (needSignIn('your library') || $('fileIn').click());
 let dragDepth = 0;
 addEventListener('dragenter', e => { if (e.dataTransfer?.types.includes('Files')) { dragDepth++; document.body.classList.add('dragging'); } });
 addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
@@ -239,7 +240,8 @@ function render(animate) {
   const views = { now: renderNow, home: renderHome, library: renderLibrary, studio: renderStudio, mix: renderMix, search: renderSearch, artist: renderArtist, liked: renderLiked, shared: renderShared, wrapped: renderWrapped, album: renderAlbum };
   if (route.name !== 'now') nowState.flow = null;
   updateDock();
-  views[route.name](v);
+  if (GATED[route.name] && cloud.cloudReady && !cloud.user()) renderSignInGate(v, GATED[route.name]);
+  else views[route.name](v);
   if (animate) { v.firstElementChild?.classList.add('view-enter'); v.scrollTop = 0; }
   updatePlayer();
 }
@@ -282,7 +284,7 @@ function renderHome(v) {
     else if (t.dataset.mix) go('#/mix/' + t.dataset.mix);
     else if (t.dataset.playRecent) playSongs(recent, +t.dataset.playRecent, 'Recently added');
     else if (t.dataset.heroPart) { playMix(hero, +t.dataset.heroPart, false); go('#/now'); }
-    else if (t.dataset.act === 'add') $('fileIn').click();
+    else if (t.dataset.act === 'add') (needSignIn('your library') || $('fileIn').click());
     else if (t.dataset.act === 'newmix') { const m = await newMix(); if (m) go('#/mix/' + m.id); }
     else if (t.dataset.act === 'shuffle-hero') { playMix(hero, null, true); go('#/now'); }
   };
@@ -344,6 +346,7 @@ function heroMix(m) {
     <div class="mini-parts">${ps.slice(0, 4).map((p, i) => { const s = songById(p.songId); return `<div class="mp" data-hero-part="${i}"><div class="art" style='${artStyle(s)}'></div><div><b>${esc(p.name)}</b><small>${esc(songTitle(s))}</small></div><time>${fmt(p.end - p.start)}</time></div>`; }).join('')}</div></section>`;
 }
 async function newMix() {
+  if (needSignIn('mixes')) return null;
   const name = await dialog({ title: 'New part mix', value: 'My mix ' + (S.mixes.length + 1), ok: 'Create' });
   if (!name) return null;
   const m = { id: uid(), name, parts: [] };
@@ -417,7 +420,7 @@ function renderLibrary(v) {
     const fc = e.target.closest('[data-filter]');
     if (fc) { libFilter = fc.dataset.filter; return render(); }
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'add') return $('fileIn').click();
+    if (act === 'add') return (needSignIn('your library') || $('fileIn').click());
     if (act === 'newmix') { const m = await newMix(); if (m) go('#/mix/' + m.id); return; }
     const mix = e.target.closest('[data-mix]');
     if (mix) return go('#/mix/' + mix.dataset.mix);
@@ -660,6 +663,7 @@ function layoutFlow() {
 
 // ---------------------------------------------------------------- streamed songs -> library
 async function addToLibrary(song, quiet) {
+  if (!quiet && needSignIn('your library')) return null;
   const have = S.songs.find(x => x.id === song.id);
   if (have) return have;
   const s = { ...song, addedAt: Date.now(), color: song.color || hashColor(song.title + song.artist) };
@@ -1111,7 +1115,7 @@ function renderStudio(v) {
   refresh();
   setPlayIcon();
 }
-function bindEmpty(v) { v.onclick = e => { if (e.target.closest('[data-act=add]')) $('fileIn').click(); }; }
+function bindEmpty(v) { v.onclick = e => { if (e.target.closest('[data-act=add]')) (needSignIn('your library') || $('fileIn').click()); }; }
 
 // ---------------------------------------------------------------- SESSION: queue and position survive closing the app
 let sessT = 0;
@@ -1184,6 +1188,7 @@ const likedArt = '<div class="liked-art">' + I.heartFill.replace('width="18" hei
 const likedTile = () => `<div class="q" data-go="#/liked"><div class="art">${likedArt}</div><span class="n">Liked</span><button class="playbtn" data-play-liked title="Play">${I.play}</button></div>`;
 const likedCard = () => `<div class="card" data-go="#/liked"><div class="cover">${likedArt}<span class="tag">♥ ${likedCount()}</span></div><b>Liked</b><small>Songs and parts you love</small></div>`;
 async function toggleLike(k, id) {
+  if (needSignIn('Liked songs')) return;
   const set = likedSet(k), on = !set.includes(id);
   if (on && k === 's' && !S.songs.some(x => x.id === id)) { const t = songById(id) || seen.get(id); if (t) await addToLibrary(t, true); }
   if (on) set.unshift(id); else set.splice(set.indexOf(id), 1);
@@ -1248,6 +1253,7 @@ async function addToMix(m, { part, song }) {
   if (route.name === 'mix' || route.name === 'home' || route.name === 'library') render();
 }
 function mixPicker(x, y, target) {
+  if (needSignIn('mixes')) return;
   openMenu(x, y, [
     { label: 'New mix…', icon: '+', run: async () => { const m = await newMix(); if (m) addToMix(m, target); } },
     S.mixes.length ? '-' : null,
@@ -1644,16 +1650,31 @@ function acctButton(state) {
   b.textContent = u ? u.email[0].toUpperCase() : 'Sign in';
   b.title = u ? `${u.email}${state === 'syncing' ? ' · syncing…' : state === 'error' ? ' · sync failed, will retry' : ' · synced'}` : 'Sign in to sync your library and share mixes';
 }
-cloud.onAuth(() => acctButton());
+cloud.onAuth(() => { acctButton(); render(); updatePlayer(); });
 $('acct').onclick = e => {
   const u = cloud.user();
   if (!u) return signInDialog();
   const r = e.currentTarget.getBoundingClientRect();
   openMenu(r.right - 220, r.bottom + 6, [
     { label: 'Sync now', icon: '⟳', run: () => sync.start(false) },
-    { label: 'Sign out', icon: '⎋', run: async () => { await cloud.signOut(); localStorage.removeItem('encore.syncedAt'); sync.dirty = false; toast('Signed out. Your library stays on this device.'); } },
+    { label: 'Sign out', icon: '⎋', run: async () => { await cloud.signOut(); localStorage.removeItem('encore.syncedAt'); sync.dirty = false; toast('Signed out. Sign in again to see your library.'); } },
   ], u.email);
 };
+// Library, Liked and mixes are for signed-in listeners. Returns true (and asks them to sign in) when signed out.
+const GATED = { library: 'your library', liked: 'your Liked songs', mix: 'your mixes', album: 'your library' };
+function needSignIn(what) {
+  if (!cloud.cloudReady || cloud.user()) return false;
+  toast(`Sign in to use ${what}`);
+  signInDialog();
+  return true;
+}
+function renderSignInGate(v, what) {
+  v.innerHTML = `<div class="page"><div class="empty glass"><div class="big-ico">${I.music}</div><h2>Sign in to see ${what}</h2>
+    <p>Your library, Liked songs and mixes are saved to your account, so they follow you to every device.</p>
+    <div class="acts" style="justify-content:center"><button class="pill solid" data-act="signin">Sign in</button><a class="pill" href="#/home">Go to Home</a></div></div></div>`;
+  v.onclick = e => { if (e.target.closest('[data-act=signin]')) signInDialog(); };
+  v.ondblclick = null;
+}
 async function signInDialog() {
   const email = await dialog({ title: 'Sign in to Encore', text: "We'll email you a sign-in link. No password needed. Your library then syncs to every device you sign in on.", value: '', ok: 'Email me a link' });
   if (!email) return;
