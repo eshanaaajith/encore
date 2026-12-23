@@ -1368,6 +1368,10 @@ function updatePlayer() {
   $('pEdit').hidden = !it?.partId;
   { const k = it?.partId ? 'p' : 's', id = it?.partId || it?.songId, b = $('pLike'), on = !!id && isLiked(k, id);
     b.hidden = !id; b.dataset.like = id ? k + ':' + id : ''; b.classList.toggle('on', on); b.innerHTML = on ? I.heartFill : I.heart; b.title = on ? 'Remove from Liked' : 'Add to Liked'; }
+  { const b = $('pSave'), inLib = !!s && S.songs.some(x => x.id === s.id);
+    b.hidden = !s || s.provider === 'local'; b.classList.toggle('in', inLib); b.disabled = inLib;
+    b.innerHTML = inLib ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="9.5"/><path d="m7.5 12.3 3 3 6-6.3"/></svg>' : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v9M7.5 12h9"/></svg>';
+    b.title = inLib ? 'In your library' : 'Add to library'; }
   updateDock();
   $('band').style.display = s && it.label ? '' : 'none';
   if (s) { $('band').style.left = it.start / s.duration * 100 + '%'; $('band').style.width = (it.end - it.start) / s.duration * 100 + '%'; $('tEnd').textContent = fmt(s.duration); }
@@ -1437,6 +1441,7 @@ function applyRepeat() { engine.repeatOne = S.settings.repeat === 'one'; engine.
 $('pEdit').onclick = () => { const it = engine.now()?.it; if (it?.partId) go(`#/studio/${it.songId}/${it.partId}`); };
 $('pQueue').onclick = () => { $('queue').hidden = !$('queue').hidden; $('pQueue').classList.toggle('on', !$('queue').hidden); updatePlayer(); };
 $('np').onclick = () => go('#/now');
+$('pSave').onclick = async () => { const s = songById(engine.now()?.it.songId); if (!s) return; await addToLibrary(s); updatePlayer(); if (['library', 'home'].includes(route.name)) render(); };
 $('pLike').onclick = () => { const [k, id] = $('pLike').dataset.like.split(/:(.*)/s); if (id) toggleLike(k, id); };
 // Hovering a song starts its lookup, so by the time you click play most of the wait is over.
 $('view').addEventListener('pointerover', e => {
