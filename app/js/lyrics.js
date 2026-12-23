@@ -32,8 +32,9 @@ export function parseLRC(text) {
   return out.sort((a, b) => a.t - b.t);
 }
 
-async function getJSON(url) {
+async function getJSON(url, retry = 1) {
   const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (r.status === 429 && retry) { await new Promise(res => setTimeout(res, 2000)); return getJSON(url, retry - 1); } // busy: try once more
   if (r.status === 404) return null;
   if (!r.ok) throw new Error('Lyrics service returned ' + r.status);
   return r.json();
