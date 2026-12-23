@@ -598,5 +598,5 @@ a.alb { color: var(--dim); } a.alb:hover { color: #fff; text-decoration: underli
 .keys-btn { margin-right: 16px; }
 @media (max-width: 700px) { #keysHelp { display: none; } }
 
-#pSave.in { color: #1ed760; opacity: 1; cursor: default; }
+#pSave.in { color: #1ed760; }
 @media (max-width: 700px) { .player #pSave { order: 1; } }
